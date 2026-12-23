@@ -168,6 +168,14 @@ func (c *Client) Pending() int { return len(c.pending) }
 // Interpolated returns where entity id is drawn at render time t, by linear
 // interpolation between the two buffered snapshots that bracket t.
 func (c *Client) Interpolated(id uint16, t float64) (domain.Vec, bool) {
+	p, _, ok := c.InterpolatedState(id, t)
+	return p, ok
+}
+
+// InterpolatedState is Interpolated plus whether the entity was alive in both
+// bracketing snapshots, i.e. whether the server will consider it hittable
+// at that view time.
+func (c *Client) InterpolatedState(id uint16, t float64) (domain.Vec, bool, bool) {
 	var before, after *domain.Snapshot
 	for _, s := range c.snaps {
 		if s == nil || s.Entity(id) == nil {
@@ -181,20 +189,21 @@ func (c *Client) Interpolated(id uint16, t float64) (domain.Vec, bool) {
 			after = s
 		}
 	}
+	alive := func(e *domain.EntityState) bool { return e.Flags&domain.FlagAlive != 0 }
 	switch {
 	case before == nil && after == nil:
-		return domain.Vec{}, false
+		return domain.Vec{}, false, false
 	case before == nil:
 		e := after.Entity(id)
-		return domain.Vec{X: e.X, Y: e.Y}, true
+		return domain.Vec{X: e.X, Y: e.Y}, alive(e), true
 	case after == nil || after.Tick == before.Tick:
 		e := before.Entity(id)
-		return domain.Vec{X: e.X, Y: e.Y}, true
+		return domain.Vec{X: e.X, Y: e.Y}, alive(e), true
 	}
 	a, b := before.Entity(id), after.Entity(id)
 	f := (t - float64(before.Tick)) / float64(after.Tick-before.Tick)
 	return domain.Vec{
 		X: int32(math.Round(float64(a.X) + float64(b.X-a.X)*f)),
 		Y: int32(math.Round(float64(a.Y) + float64(b.Y-a.Y)*f)),
-	}, true
+	}, alive(a) && alive(b), true
 }
