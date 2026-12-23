@@ -122,29 +122,36 @@ Go server, hexagonal:
 
 ```
 server/
-  cmd/riftd/                 composition root: flags, wiring, HTTP server
+  cmd/riftd/                 composition root: flags, wiring, HTTP server, `verify` command
   internal/core/
-    domain/                  world, movement, collision, hitscan, history (rewind),
-                             snapshot + delta, glicko2, replay log, wire protocol
+    domain/                  world, movement, collision, hitscan, rewind history,
+                             snapshot model, glicko2, replay log, seeded RNG
+    domain/wire/             binary protocol and delta snapshot codec
     ports/                   Transport, Conn, RatingStore, ReplayStore, Clock
     service/
-      game/                  room: tick loop, input queues, snapshots, acks, lag comp
-      matchmaking/           rating-ordered queue, team balancing, rating updates
-      replay/                replay runner and verifier
+      game/                  room: tick loop, input queues, acks, delta snapshots, replay recording
+      lobby/                 handshake, queue loop, match lifecycle, rating + replay persistence
+      matchmaking/           rating-window queue, snake-draft balancing, team Glicko-2 updates
+      replay/                replay runner and hash-checkpoint verifier
       predict/               reference client: prediction, reconciliation, interpolation
   internal/adapters/
-    inbound/ws/              WebSocket transport
-    inbound/memnet/          in-memory transport for tests
-    inbound/netcond/         latency / jitter / loss conditioner
+    inbound/ws/              WebSocket transport (flushes on close)
+    inbound/memnet/          in-memory transport for tests and bots
+    inbound/netcond/         latency / jitter / loss conditioner (Conn and Transport decorators)
     outbound/memstore/       in-memory rating store
     outbound/filereplay/     JSON replay files on disk
+    outbound/sysclock/       wall clock
+  internal/archtest/         enforces the layering rules below
+  internal/integration/      end-to-end tests: room + codec + reference client over the conditioner
 client/                      Vite + TypeScript + Canvas 2D
-  src/protocol.ts            codec (mirror of the Go wire format)
-  src/sim.ts                 integer movement + collision (mirror of Go)
-  src/predict.ts             prediction + reconciliation
-  src/interp.ts              snapshot buffer + interpolation
-  src/main.ts                input, render, HUD
+  src/sim.ts                 integer movement + collision (mirror of Go, golden-tested)
+  src/protocol.ts            codec (mirror of Go, golden-tested against Go bytes)
+  src/predict.ts             prediction, reconciliation, adaptive interpolation
+  src/main.ts                input, fixed-step loop, render, HUD
+  scripts/smoke.ts           headless two-bot smoke test over a real WebSocket
 ```
+
+Layering (checked by `internal/archtest`): `domain` imports only the standard library and itself; `ports` adds `domain`; `service` adds `ports`. Core never imports `net`, `os`, `database/sql` or `math/rand`.
 
 ## Phases
 
@@ -181,10 +188,29 @@ Total for a small always-on deployment: roughly **₹1,200 to ₹2,000 per month
 
 ## Local development
 
+Requirements: Go 1.25+, Node 22+.
+
 ```
+# build the client once
 cd client && npm install && npm run build
-cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1
-# open http://localhost:8080 in two tabs
+
+# run the server, serving the built client; 1v1 allowed and no fill wait for local play
+cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1 -fill-wait 0
+# open http://localhost:8080 in two separate browser windows (side by side:
+# a background tab pauses requestAnimationFrame and stops sending input)
+```
+
+Useful flags: `-arena open` (wall-free map), `-net-latency 60ms -net-jitter 15ms -net-loss 0.03` (condition every connection), `-replays DIR`.
+
+Client hot reload: run riftd as above, then `cd client && npm run dev` and open http://localhost:5173 (the dev server proxies `/ws`).
+
+Tests and checks:
+
+```
+cd server && go vet ./... && go test -race ./...
+cd client && npm test && npm run build
+RIFT_URL=ws://localhost:8080/ws npm run smoke     # two headless bots against a running riftd
+go run ./cmd/riftd verify data/replays/*.replay.json
 ```
 
 ## License
