@@ -74,6 +74,8 @@ func ArenaByID(id string) *Arena {
 	switch id {
 	case "foundry":
 		return DefaultArena()
+	case "open":
+		return OpenArena()
 	}
 	return nil
 }
