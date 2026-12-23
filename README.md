@@ -1,0 +1,192 @@
+# Rift Arena
+
+An original 2D top-down team shooter for the browser. Two teams (3v3 up to 8v8) fight in a walled arena for about ten minutes per ranked match. Every player is a coloured circle with an aim line; walls are rectangles. The game is small on purpose: the project exists to build a production-shaped multiplayer netcode stack end to end.
+
+Original IP. No names, maps, characters or art from existing games.
+
+## Concept
+
+- **Genre:** top-down arena shooter, hitscan weapons, short respawns.
+- **Match:** two teams, first to the kill target or the higher score when the 10 minute clock runs out.
+- **Ranked:** Glicko-2 ratings, matchmaking by rating with a widening search window.
+- **Platform:** browser client (TypeScript, Canvas 2D), Go game server.
+
+## Gameplay
+
+| Rule | Value |
+|---|---|
+| Team size | 3v3 to 8v8 (dev mode allows 1v1) |
+| Match length | 10 minutes (36,000 ticks at 60 Hz) |
+| Win condition | First team to 50 kills, else most kills at time-out, else draw |
+| Player | Circle, radius 20 px, 100 HP |
+| Movement | 8-directional, 4 px per tick (240 px/s), diagonals scaled by 181/256 |
+| Weapon | Hitscan rifle, 20 damage, range 900 px, 8 tick cooldown (7.5 shots/s) |
+| Respawn | 180 ticks (3 s) at a team spawn point |
+| Map | 2000 x 1200 px, axis-aligned rectangular walls, symmetric for both teams |
+
+Controls: WASD to move, mouse to aim, left click to fire.
+
+## Netcode design
+
+The server is the only authority. Clients send inputs, never positions or hit claims.
+
+### Tick
+
+- Fixed simulation step of 60 Hz (`TickRate = 60`, 16.67 ms). The tick counter is a `uint32` and is the only clock the protocol uses.
+- Movement and collision use **integer fixed-point** coordinates: 1 px = 16 sub-units. The same integer code runs on the server (Go) and in client prediction (TypeScript), so a predicted position equals the authoritative one bit for bit. A cross-language golden-vector test enforces this.
+- Only the server computes hits. Hit tests use `float64` but run only on the server and in replays of the same binary, so they stay deterministic.
+
+### Input
+
+Each client step (60 Hz, accumulator driven) samples one input:
+
+```
+Input { seq u32, buttons u8 (up, down, left, right, fire), aim u16 (angle * 65536 / 2pi), viewTick u32, viewFrac u8 }
+```
+
+- `seq` increases by one per client step.
+- The client sends every unacknowledged input (up to 16) in each packet, so a dropped packet is repaired by the next one.
+- The server keeps a per-player input queue and applies **each input exactly once, in `seq` order, as one movement step**. If a player's queue is empty in a tick, that player does not move; the client never predicted that step either, so prediction stays exact. If the queue backs up (burst after a stall) the server drains up to 2 inputs per tick; the queue is capped at 32 to bound speed-hack gain.
+- `viewTick` + `viewFrac/256` is the server time of the world the player was looking at when they pressed fire. It drives lag compensation.
+
+### Snapshots, deltas and acks
+
+- The server builds one world snapshot per tick and keeps the last 64 in a ring.
+- It sends snapshots at 30 Hz (every 2nd tick, configurable).
+- Every client packet carries `ackTick`, the newest snapshot tick the client has fully decoded.
+- Each outgoing snapshot is encoded as a **delta against the client's acked snapshot** if that snapshot is still in the server ring; otherwise it is sent in full (`baseTick = 0`).
+- Delta encoding per entity: a 1-byte field mask (position, aim, hp, flags, kills/deaths), then only the changed fields as zig-zag varints of the difference. Entities absent in the base are sent in full; entities gone from the current snapshot are listed as removed.
+- Each snapshot also carries the receiving player's `lastInputSeq` (the last input the server applied for them) and the events since the last send (shots with start/end/hit, kills).
+- The client keeps its own ring of decoded snapshots so it can resolve any `baseTick` the server picks. A round-trip test proves `Decode(Encode(cur, base), base) == cur`.
+
+### Client prediction and reconciliation
+
+1. Client applies its own input immediately with the shared movement code and stores it in a pending list.
+2. On each snapshot, it takes the authoritative state of its own player, drops pending inputs with `seq <= lastInputSeq`, resets to the server state, and re-applies the remaining pending inputs.
+3. Any resulting position error is blended out over a few frames for rendering only; the simulation state jumps to the corrected value.
+
+### Entity interpolation
+
+Remote players are rendered 100 ms (6 ticks, about 3 snapshots at 30 Hz) behind the newest snapshot. The client interpolates linearly between the two snapshots that bracket render time. Interpolation delay adapts to observed jitter within 60 to 200 ms. The render time is what the client reports as `viewTick/viewFrac`.
+
+### Lag-compensated hit detection (rewind)
+
+- The server keeps per-tick position history for every player for the last 1 second (60 ticks).
+- When it applies an input with the fire bit, it clamps the input's view time to `[now - 30 ticks, now]` (500 ms max rewind) and reconstructs every other player's position at that time by interpolating between the two stored ticks.
+- The ray starts at the shooter's current authoritative position and runs along the input's aim angle. The closest wall or rewound player circle along the ray wins.
+- Damage applies to the present-time victim. Walls are static, so they need no rewind.
+- The cap keeps high-ping players from shooting people who have been behind cover for a long time ("shot around the corner" bounded to 500 ms).
+
+### Protocol
+
+Binary, little endian, varints where noted. First byte is the message type.
+
+| Type | Dir | Body |
+|---|---|---|
+| `0x01 Hello` | C to S | protocol version u8, name (len-prefixed UTF-8), player token |
+| `0x02 Welcome` | S to C | player id u16, team u8, current tick, tick rate, snapshot rate, map walls |
+| `0x03 Input` | C to S | ackTick u32, first seq u32, count u8, inputs |
+| `0x04 Snapshot` | S to C | tick u32, baseTick u32, lastInputSeq u32, match state, entity delta, events |
+| `0x05 Queue` | S to C | queue status (position, players waiting, search window) |
+| `0x06 MatchEnd` | S to C | winner, scores, rating changes |
+| `0x07 Ping` / `0x08 Pong` | both | client timestamp, for RTT |
+
+Version mismatch closes the connection.
+
+### Transport
+
+`ports.Transport` / `ports.Conn` is a message-oriented interface (`Send([]byte)`, `Recv() <-chan []byte`, `Close()`). The protocol assumes an **unreliable, unordered** channel (sequence numbers, acks, redundant inputs, full snapshot fallback), so it works unchanged over:
+
+1. WebSocket (shipped first; reliable, so loss shows up as latency instead),
+2. WebTransport datagrams (planned),
+3. raw UDP for native clients and bots (planned).
+
+### Network conditioner
+
+A `Conn` decorator that adds latency, jitter and packet loss (and drops out-of-order delivery when configured). Used by tests and selectable from the server CLI for manual play testing.
+
+## Invariants
+
+1. The server never trusts client positions, health, hits or timestamps beyond the bounded view time.
+2. Each input is applied at most once and in `seq` order.
+3. Movement is pure integer math and identical in Go and TypeScript.
+4. `World.Step` is a pure function of the previous world and the inputs of that tick. No wall clock, no map iteration order, no unseeded randomness.
+5. Replaying a match's input log from its seed reproduces the same state hash at every checkpoint.
+6. A delta snapshot is only encoded against a base the client has acked.
+7. Rewind never exceeds 30 ticks.
+8. `internal/core` imports only the standard library and other `internal/core` packages (enforced by an architecture test).
+
+## Architecture
+
+Go server, hexagonal:
+
+```
+server/
+  cmd/riftd/                 composition root: flags, wiring, HTTP server
+  internal/core/
+    domain/                  world, movement, collision, hitscan, history (rewind),
+                             snapshot + delta, glicko2, replay log, wire protocol
+    ports/                   Transport, Conn, RatingStore, ReplayStore, Clock
+    service/
+      game/                  room: tick loop, input queues, snapshots, acks, lag comp
+      matchmaking/           rating-ordered queue, team balancing, rating updates
+      replay/                replay runner and verifier
+      predict/               reference client: prediction, reconciliation, interpolation
+  internal/adapters/
+    inbound/ws/              WebSocket transport
+    inbound/memnet/          in-memory transport for tests
+    inbound/netcond/         latency / jitter / loss conditioner
+    outbound/memstore/       in-memory rating store
+    outbound/filereplay/     JSON replay files on disk
+client/                      Vite + TypeScript + Canvas 2D
+  src/protocol.ts            codec (mirror of the Go wire format)
+  src/sim.ts                 integer movement + collision (mirror of Go)
+  src/predict.ts             prediction + reconciliation
+  src/interp.ts              snapshot buffer + interpolation
+  src/main.ts                input, render, HUD
+```
+
+## Phases
+
+1. **Spec + repo** (this README).
+2. **Core sim:** fixed-point movement, collision, hitscan, deterministic step, state hash.
+3. **Netcode:** wire protocol, snapshot delta + acks, input queues, rewind.
+4. **Transport:** WebSocket adapter, in-memory transport, network conditioner.
+5. **Client:** prediction, reconciliation, interpolation, rendering. Playable in two tabs.
+6. **Ranked:** Glicko-2, matchmaking queue, team balancing.
+7. **Replays:** input log recording, deterministic replay verification.
+8. **Transport v2:** WebTransport datagrams and UDP.
+9. **Hosting:** Fly.io Mumbai, metrics, load test with bots.
+10. **Polish:** more maps, weapons, spectator from replays.
+
+## Hosting (Fly.io, Mumbai `bom`)
+
+- One Fly app runs `riftd`. HTTP and WebSocket on 443 via the Fly proxy.
+- UDP for the native/UDP transport: a dedicated IPv4 address, the service declared with `protocol = "udp"` in `fly.toml`, and the server binding `fly-global-services:<port>` so replies leave from the shared address.
+- WebTransport needs QUIC on UDP 443 with our own TLS certificate, because the Fly proxy does not terminate QUIC. It is handled in-process on the same UDP service.
+- Rooms are in-memory and pinned to one machine. Matchmaking runs on that machine at first; a shared rating store (Postgres or SQLite with LiteFS) comes in when there is more than one machine.
+
+### Rough cost (INR, assume ₹86 per USD; check current Fly pricing before relying on it)
+
+| Item | Spec | Approx / month |
+|---|---|---|
+| Game server | shared-cpu-2x, 1 GB, always on | ₹950 |
+| Dedicated IPv4 (needed for UDP) | 1 | ₹170 |
+| Volume for replays / ratings | 3 GB | ₹40 |
+| Egress (India region priced higher than NA/EU) | see below | usage |
+
+Egress estimate: an 8v8 match is 16 players at 30 snapshots/s at about 200 bytes each, around 96 KB/s or 0.35 GB per match-hour. At roughly $0.12/GB that is about ₹3.6 per match-hour. A hobby load of 200 match-hours a month is about ₹720.
+
+Total for a small always-on deployment: roughly **₹1,200 to ₹2,000 per month**. A dedicated `performance-1x` CPU for a busy server moves the compute line to about ₹2,700.
+
+## Local development
+
+```
+cd client && npm install && npm run build
+cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1
+# open http://localhost:8080 in two tabs
+```
+
+## License
+
+MIT

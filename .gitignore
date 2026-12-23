@@ -1,0 +1,23 @@
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# Go
+/server/bin/
+*.test
+*.out
+coverage.*
+
+# Node
+node_modules/
+/client/dist/
+
+# runtime data
+/server/data/
+*.replay.json
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
