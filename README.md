@@ -45,7 +45,7 @@ Input { seq u32, buttons u8 (up, down, left, right, fire), aim u16 (angle * 6553
 ```
 
 - `seq` increases by one per client step.
-- The client sends every unacknowledged input (up to 16) in each packet, so a dropped packet is repaired by the next one.
+- The client sends every unacknowledged input (up to 32) in each packet, so a dropped packet is repaired by the next one.
 - The server keeps a per-player input queue and applies **each input exactly once, in `seq` order, as one movement step**. If a player's queue is empty in a tick, that player does not move; the client never predicted that step either, so prediction stays exact. If the queue backs up (burst after a stall) the server drains up to 2 inputs per tick; the queue is capped at 32 to bound speed-hack gain.
 - `viewTick` + `viewFrac/256` is the server time of the world the player was looking at when they pressed fire. It drives lag compensation.
 
@@ -67,7 +67,7 @@ Input { seq u32, buttons u8 (up, down, left, right, fire), aim u16 (angle * 6553
 
 ### Entity interpolation
 
-Remote players are rendered 100 ms (6 ticks, about 3 snapshots at 30 Hz) behind the newest snapshot. The client interpolates linearly between the two snapshots that bracket render time. Interpolation delay adapts to observed jitter within 60 to 200 ms. The render time is what the client reports as `viewTick/viewFrac`.
+Remote players are rendered 100 ms (6 ticks, about 3 snapshots at 30 Hz) behind the newest snapshot. The client interpolates linearly between the two snapshots that bracket render time. Interpolation delay adapts to observed snapshot jitter between 4 and 12 ticks (67 to 200 ms). The render time is what the client reports as `viewTick/viewFrac`.
 
 ### Lag-compensated hit detection (rewind)
 
@@ -182,7 +182,7 @@ Layering (checked by `internal/archtest`): `domain` imports only the standard li
 | Volume for replays / ratings | 3 GB | ₹40 |
 | Egress (India region priced higher than NA/EU) | see below | usage |
 
-Egress estimate: an 8v8 match is 16 players at 30 snapshots/s at about 200 bytes each, around 96 KB/s or 0.35 GB per match-hour. At roughly $0.12/GB that is about ₹3.6 per match-hour. A hobby load of 200 match-hours a month is about ₹720.
+Egress estimate: an 8v8 match is 16 players at 30 snapshots/s at a conservative 200 bytes each (measured: 254 B full, about 50 B delta for 16 moving players), around 96 KB/s or 0.35 GB per match-hour. At roughly $0.12/GB that is about ₹3.6 per match-hour. A hobby load of 200 match-hours a month is about ₹720.
 
 Total for a small always-on deployment: roughly **₹1,200 to ₹2,000 per month**. A dedicated `performance-1x` CPU for a busy server moves the compute line to about ₹2,700.
 
