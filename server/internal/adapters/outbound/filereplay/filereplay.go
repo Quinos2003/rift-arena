@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/Quinos2003/rift-arena/server/internal/core/domain"
 	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
@@ -57,6 +58,19 @@ func (s *Store) Load(_ context.Context, id string) (*domain.Replay, error) {
 		return nil, err
 	}
 	return LoadFile(p)
+}
+
+// List returns the ids of stored replays.
+func (s *Store) List() ([]string, error) {
+	matches, err := filepath.Glob(filepath.Join(s.dir, "*.replay.json"))
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(matches))
+	for _, m := range matches {
+		ids = append(ids, strings.TrimSuffix(filepath.Base(m), ".replay.json"))
+	}
+	return ids, nil
 }
 
 // LoadFile reads a replay from an explicit path.
