@@ -167,9 +167,11 @@ func TestPingIsAnswered(t *testing.T) {
 }
 
 type manualClock struct {
-	mu  sync.Mutex
-	now time.Time
-	c   chan time.Time
+	mu   sync.Mutex
+	now  time.Time
+	c    chan time.Time
+	stop chan struct{}
+	once sync.Once
 }
 
 func (m *manualClock) Now() time.Time {
@@ -179,19 +181,22 @@ func (m *manualClock) Now() time.Time {
 }
 func (m *manualClock) NewTicker(time.Duration) ports.Ticker { return m }
 func (m *manualClock) C() <-chan time.Time                  { return m.c }
-func (m *manualClock) Stop()                                {}
+func (m *manualClock) Stop()                                { m.once.Do(func() { close(m.stop) }) }
 func (m *manualClock) advance(d time.Duration) {
 	m.mu.Lock()
 	m.now = m.now.Add(d)
 	now := m.now
 	m.mu.Unlock()
-	m.c <- now
+	select {
+	case m.c <- now: // Run consumed the tick
+	case <-m.stop: // Run already returned
+	}
 }
 
 func TestRunAbandonsWhenEveryoneLeaves(t *testing.T) {
 	r, a, b := newTestRoom(t)
-	clk := &manualClock{now: time.Unix(0, 0), c: make(chan time.Time)}
-	done := make(chan Result)
+	clk := &manualClock{now: time.Unix(0, 0), c: make(chan time.Time), stop: make(chan struct{})}
+	done := make(chan Result, 1)
 	go func() { done <- r.Run(context.Background(), clk) }()
 	clk.advance(0) // Run has read its start time once this tick is consumed
 	clk.advance(TickDuration * 3)
