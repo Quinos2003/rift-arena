@@ -73,9 +73,9 @@ type movementGolden struct {
 }
 
 type movementCase struct {
-	Start   Vec     `json:"start"`
-	Buttons []uint8 `json:"buttons"`
-	Want    []Vec   `json:"want"`
+	Start   Vec   `json:"start"`
+	Buttons []int `json:"buttons"` // []int, not []uint8, so JSON is an array not base64
+	Want    []Vec `json:"want"`
 }
 
 func buildMovementGolden() movementGolden {
@@ -93,7 +93,7 @@ func buildMovementGolden() movementGolden {
 				held = uint8(rng.Intn(16))
 			}
 			p = a.Move(p, held)
-			mc.Buttons = append(mc.Buttons, held)
+			mc.Buttons = append(mc.Buttons, int(held))
 			mc.Want = append(mc.Want, p)
 		}
 		g.Cases = append(g.Cases, mc)
