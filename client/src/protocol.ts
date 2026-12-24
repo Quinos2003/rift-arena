@@ -2,7 +2,7 @@
 // produced by the Go codec (wire_golden.json) to keep both sides in step.
 import type { Arena } from "./sim";
 
-export const VERSION = 1;
+export const VERSION = 2;
 export const MSG_HELLO = 0x01;
 export const MSG_WELCOME = 0x02;
 export const MSG_INPUT = 0x03;
@@ -11,6 +11,7 @@ export const MSG_QUEUE = 0x05;
 export const MSG_MATCH_END = 0x06;
 export const MSG_PING = 0x07;
 export const MSG_PONG = 0x08;
+export const MSG_ACCOUNT = 0x09;
 export const MAX_INPUTS_PER_PACKET = 32;
 
 export const FLAG_ALIVE = 1;
@@ -195,13 +196,30 @@ export function msgType(b: Uint8Array): number {
   return b.length ? b[0] : 0;
 }
 
-export function encodeHello(name: string, token: string): Uint8Array {
+/** An empty accountId asks the server to register a new account. */
+export function encodeHello(name: string, accountId: string, secret: string): Uint8Array {
   const w = new Writer();
   w.u8(MSG_HELLO);
   w.u8(VERSION);
   w.str(name);
-  w.str(token);
+  w.str(accountId);
+  w.str(secret);
   return w.bytes();
+}
+
+export interface Account {
+  accountId: string;
+  /** Only set right after registration; store it, it is never sent again. */
+  secret: string;
+  rating: number;
+  rd: number;
+  games: number;
+}
+
+export function decodeAccount(b: Uint8Array): Account {
+  const r = new Reader(b);
+  expect(r, MSG_ACCOUNT);
+  return { accountId: r.str(32), secret: r.str(64), rating: r.zz(), rd: r.u16(), games: r.uv() };
 }
 
 export function decodeWelcome(b: Uint8Array): Welcome {

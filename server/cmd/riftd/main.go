@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -75,7 +76,8 @@ func serve(args []string) error {
 	cfg.Matchmaking.FillWait = *fillWait
 	lb := lobby.New(cfg, lobby.Deps{
 		Transport: transport,
-		Ratings:   memstore.NewRatings(),
+		Accounts:  memstore.NewAccounts(),
+		Entropy:   rand.Reader,
 		Replays:   store,
 		Clock:     sysclock.Clock{},
 		Log:       log,

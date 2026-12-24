@@ -1,4 +1,5 @@
 import {
+  decodeAccount,
   decodeMatchEnd,
   decodeQueue,
   decodeTimestamp,
@@ -8,6 +9,7 @@ import {
   EV_KILL,
   EV_SHOT,
   FLAG_ALIVE,
+  MSG_ACCOUNT,
   MSG_MATCH_END,
   MSG_PONG,
   MSG_QUEUE,
@@ -42,12 +44,23 @@ const nameEl = document.getElementById("name") as HTMLInputElement;
 const playBtn = document.getElementById("play") as HTMLButtonElement;
 
 nameEl.value = localStorage.getItem("rift.name") ?? "";
-// Per-tab identity so two tabs on one machine are two players.
-let token = sessionStorage.getItem("rift.token");
-if (!token) {
-  token = crypto.randomUUID();
-  sessionStorage.setItem("rift.token", token);
+// Accounts are kept per profile so two windows on one machine can be two
+// players: open the second with ?profile=2.
+const profile = new URLSearchParams(location.search).get("profile") ?? "default";
+const accountKey = `rift.account.${profile}`;
+interface SavedAccount {
+  id: string;
+  secret: string;
 }
+function loadAccount(): SavedAccount | undefined {
+  try {
+    const a = JSON.parse(localStorage.getItem(accountKey) ?? "null");
+    return a && typeof a.id === "string" && typeof a.secret === "string" ? a : undefined;
+  } catch {
+    return undefined;
+  }
+}
+let identified = false;
 
 let ws: WebSocket | undefined;
 let pred: Predictor | undefined;
@@ -101,8 +114,10 @@ function connect() {
   ws.binaryType = "arraybuffer";
   playBtn.disabled = true;
   setStatus("Connecting...");
+  identified = false;
+  const saved = loadAccount();
   ws.onopen = () => {
-    ws!.send(encodeHello(name, token!));
+    ws!.send(encodeHello(name, saved?.id ?? "", saved?.secret ?? ""));
     setStatus("Searching for a match...");
     pingTimer = window.setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send(encodePing(Math.floor(performance.now()))), 1000);
   };
@@ -110,6 +125,11 @@ function connect() {
   ws.onclose = () => {
     clearInterval(pingTimer);
     playBtn.disabled = false;
+    if (!identified && saved) {
+      localStorage.removeItem(accountKey);
+      setStatus("The saved account was rejected; a new one will be created next time.");
+      return;
+    }
     if (pred && !panel.classList.contains("hidden")) return; // match-end screen is showing
     if (pred) {
       setStatus("Disconnected.");
@@ -123,6 +143,13 @@ function connect() {
 
 function onMessage(b: Uint8Array) {
   switch (msgType(b)) {
+    case MSG_ACCOUNT: {
+      const a = decodeAccount(b);
+      identified = true;
+      if (a.secret) localStorage.setItem(accountKey, JSON.stringify({ id: a.accountId, secret: a.secret }));
+      setStatus(`Signed in (rating ${a.rating}, ${a.games} games). Searching for a match...`);
+      break;
+    }
     case MSG_QUEUE: {
       const q = decodeQueue(b);
       setStatus(`In queue: ${q.waiting} waiting, ${q.needed} needed. Rating window ±${q.window}`);

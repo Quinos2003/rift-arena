@@ -8,7 +8,7 @@ import (
 )
 
 // Version is bumped on any incompatible change to the wire format.
-const Version = 1
+const Version = 2
 
 // Message types (first byte of every message).
 const (
@@ -20,6 +20,7 @@ const (
 	MsgMatchEnd uint8 = 0x06
 	MsgPing     uint8 = 0x07
 	MsgPong     uint8 = 0x08
+	MsgAccount  uint8 = 0x09
 )
 
 // MaxInputsPerPacket bounds the redundant input window a client may send.
@@ -46,11 +47,13 @@ func expect(r *Reader, t uint8) error {
 	return nil
 }
 
-// Hello is the first client message.
+// Hello is the first client message. An empty AccountID asks the server to
+// register a new account; otherwise Secret authenticates it.
 type Hello struct {
-	Version uint8
-	Name    string
-	Token   string
+	Version   uint8
+	Name      string
+	AccountID string
+	Secret    string
 }
 
 func EncodeHello(m Hello) []byte {
@@ -58,7 +61,8 @@ func EncodeHello(m Hello) []byte {
 	w.U8(MsgHello)
 	w.U8(m.Version)
 	w.Str(m.Name)
-	w.Str(m.Token)
+	w.Str(m.AccountID)
+	w.Str(m.Secret)
 	return w.B
 }
 
@@ -67,7 +71,37 @@ func DecodeHello(b []byte) (Hello, error) {
 	if err := expect(&r, MsgHello); err != nil {
 		return Hello{}, err
 	}
-	m := Hello{Version: r.U8(), Name: r.Str(32), Token: r.Str(64)}
+	m := Hello{Version: r.U8(), Name: r.Str(32), AccountID: r.Str(32), Secret: r.Str(64)}
+	return m, r.Err
+}
+
+// Account tells a client who it is. Secret is set only right after
+// registration; the client must store it, the server keeps only a hash.
+type Account struct {
+	AccountID string
+	Secret    string
+	Rating    int32
+	RD        uint16
+	Games     uint32
+}
+
+func EncodeAccount(m Account) []byte {
+	w := Writer{}
+	w.U8(MsgAccount)
+	w.Str(m.AccountID)
+	w.Str(m.Secret)
+	w.Zz(int64(m.Rating))
+	w.U16(m.RD)
+	w.Uv(uint64(m.Games))
+	return w.B
+}
+
+func DecodeAccount(b []byte) (Account, error) {
+	r := Reader{B: b}
+	if err := expect(&r, MsgAccount); err != nil {
+		return Account{}, err
+	}
+	m := Account{AccountID: r.Str(32), Secret: r.Str(64), Rating: int32(r.Zz()), RD: r.U16(), Games: uint32(r.Uv())}
 	return m, r.Err
 }
 
