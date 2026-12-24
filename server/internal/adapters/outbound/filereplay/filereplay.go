@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/Quinos2003/rift-arena/server/internal/core/domain"
 	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
@@ -60,15 +62,33 @@ func (s *Store) Load(_ context.Context, id string) (*domain.Replay, error) {
 	return LoadFile(p)
 }
 
-// List returns the ids of stored replays.
-func (s *Store) List() ([]string, error) {
+// List returns stored replay ids, newest first, at most limit of them.
+func (s *Store) List(_ context.Context, limit int) ([]string, error) {
 	matches, err := filepath.Glob(filepath.Join(s.dir, "*.replay.json"))
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(matches))
+	type entry struct {
+		id  string
+		mod time.Time
+	}
+	entries := make([]entry, 0, len(matches))
 	for _, m := range matches {
-		ids = append(ids, strings.TrimSuffix(filepath.Base(m), ".replay.json"))
+		fi, err := os.Stat(m)
+		if err != nil {
+			continue // removed since the glob
+		}
+		entries = append(entries, entry{strings.TrimSuffix(filepath.Base(m), ".replay.json"), fi.ModTime()})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].mod.Equal(entries[j].mod) {
+			return entries[i].mod.After(entries[j].mod)
+		}
+		return entries[i].id > entries[j].id
+	})
+	ids := make([]string, 0, min(limit, len(entries)))
+	for _, e := range entries[:min(limit, len(entries))] {
+		ids = append(ids, e.id)
 	}
 	return ids, nil
 }

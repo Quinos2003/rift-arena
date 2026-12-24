@@ -188,7 +188,7 @@ func TestLobbyRunsRankedMatchEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The stored replay must reproduce the match exactly.
-	entries, err := replays.List()
+	entries, err := replays.List(context.Background(), 10)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("replays %v err %v", entries, err)
 	}

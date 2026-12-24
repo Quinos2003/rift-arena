@@ -69,6 +69,8 @@ type Entropy interface {
 type ReplayStore interface {
 	Save(ctx context.Context, r *domain.Replay) (string, error)
 	Load(ctx context.Context, id string) (*domain.Replay, error)
+	// List returns stored replay ids, newest first, at most limit of them.
+	List(ctx context.Context, limit int) ([]string, error)
 }
 
 // Ticker delivers ticks until stopped.

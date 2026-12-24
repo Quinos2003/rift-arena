@@ -19,6 +19,7 @@ import (
 
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/multi"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/netcond"
+	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/replayhttp"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/udp"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/ws"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/filereplay"
@@ -29,6 +30,7 @@ import (
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/lobby"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/metrics"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/replay"
+	"github.com/Quinos2003/rift-arena/server/internal/core/service/replayview"
 )
 
 func main() {
@@ -116,6 +118,7 @@ func serve(args []string) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/ws", wsrv)
+	replayhttp.Register(mux, replayview.New(replayview.DefaultConfig(), store), log)
 	mux.HandleFunc("/debug/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rec.Snapshot())
