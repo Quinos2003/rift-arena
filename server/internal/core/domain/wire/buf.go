@@ -102,3 +102,22 @@ func (r *Reader) Str(max int) string {
 	r.B = r.B[n:]
 	return s
 }
+
+// Blob writes a length-prefixed byte string.
+func (w *Writer) Blob(b []byte) {
+	w.Uv(uint64(len(b)))
+	w.B = append(w.B, b...)
+}
+
+// Blob reads a length-prefixed byte string of at most max bytes. The result
+// aliases the input.
+func (r *Reader) Blob(max int) []byte {
+	n := r.Uv()
+	if r.Err != nil || n > uint64(max) || n > uint64(len(r.B)) {
+		r.fail()
+		return nil
+	}
+	b := r.B[:n:n]
+	r.B = r.B[n:]
+	return b
+}
