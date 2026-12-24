@@ -8,7 +8,7 @@ import (
 )
 
 // Version is bumped on any incompatible change to the wire format.
-const Version = 4
+const Version = 5
 
 // Message types (first byte of every message).
 const (
@@ -22,6 +22,7 @@ const (
 	MsgPong     uint8 = 0x08
 	MsgAccount  uint8 = 0x09
 	MsgReject   uint8 = 0x0A
+	MsgSpectate uint8 = 0x0B
 )
 
 // Reject codes. The client maps each to a fixed message; the server never
@@ -33,7 +34,11 @@ const (
 	RejectFull        uint8 = 4 // account or connection capacity reached
 	RejectInternal    uint8 = 5 // server-side failure
 	RejectLocked      uint8 = 6 // matchmaking lockout after leaving matches early
+	RejectNoMatch     uint8 = 7 // spectate: no such live match
 )
+
+// SpectatorID is the Welcome player id of a spectator; real players start at 1.
+const SpectatorID uint16 = 0
 
 // MaxInputsPerPacket bounds the redundant input window a client may send.
 const MaxInputsPerPacket = 32
@@ -84,6 +89,30 @@ func DecodeHello(b []byte) (Hello, error) {
 		return Hello{}, err
 	}
 	m := Hello{Version: r.U8(), Name: r.Str(32), AccountID: r.Str(32), Secret: r.Str(64)}
+	return m, r.Err
+}
+
+// Spectate asks to watch a live match instead of playing. An empty MatchID
+// picks any live match. It replaces Hello as the first message.
+type Spectate struct {
+	Version uint8
+	MatchID string
+}
+
+func EncodeSpectate(m Spectate) []byte {
+	w := Writer{}
+	w.U8(MsgSpectate)
+	w.U8(m.Version)
+	w.Str(m.MatchID)
+	return w.B
+}
+
+func DecodeSpectate(b []byte) (Spectate, error) {
+	r := Reader{B: b}
+	if err := expect(&r, MsgSpectate); err != nil {
+		return Spectate{}, err
+	}
+	m := Spectate{Version: r.U8(), MatchID: r.Str(32)}
 	return m, r.Err
 }
 

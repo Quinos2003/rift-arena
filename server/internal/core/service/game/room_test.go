@@ -13,16 +13,28 @@ import (
 
 // fakeConn is a minimal in-package Conn so core tests need no adapters.
 type fakeConn struct {
-	mu   sync.Mutex
-	in   chan []byte
-	sent [][]byte
+	mu     sync.Mutex
+	in     chan []byte
+	sent   [][]byte
+	closed bool
 }
 
 func newFakeConn() *fakeConn { return &fakeConn{in: make(chan []byte, 256)} }
 
 func (f *fakeConn) ID() string          { return "fake" }
 func (f *fakeConn) Recv() <-chan []byte { return f.in }
-func (f *fakeConn) Close() error        { return nil }
+func (f *fakeConn) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
+
+func (f *fakeConn) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
 func (f *fakeConn) Send(b []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

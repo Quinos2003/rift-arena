@@ -95,6 +95,7 @@ Binary, little endian, varints where noted. First byte is the message type.
 | `0x07 Ping` / `0x08 Pong` | both | client timestamp, for RTT |
 | `0x09 Account` | S to C | account id, secret (only on registration), rating, RD, games |
 | `0x0A Reject` | S to C | code u8, retry-after seconds u32; the server closes right after |
+| `0x0B Spectate` | C to S | protocol version u8, match id (empty = newest live match); replaces Hello |
 
 Version mismatch closes the connection.
 
@@ -111,6 +112,13 @@ The first Hello carries no account. The server registers one and replies with an
 - A player whose connection drops keeps their seat. Sending Hello again with the same account while the match runs routes the new connection into the seat: the room resends Welcome with `NextSeq` (the input seq to continue from), resets the snapshot ack so the next snapshot is full, and the client resumes prediction from there. The browser client retries automatically up to five times.
 - A match only ends early when nobody has been connected for the reconnect grace (20 s).
 - Leaving is a dodge. In a completed match a player who is gone at the end is rated as a loss even if their team won, gets `Dodges++` and a matchmaking lockout of 1, 2, 4, 8, then 15 minutes (`Reject` code 6 with retry-after). A match abandoned by everyone is not rated at all; each leaver only gets the dodge penalty. Server shutdown changes nothing.
+
+### Spectators
+
+- A connection that opens with `Spectate` instead of `Hello` watches a live match; no account is needed. The lobby picks the named match or the newest one, else replies `Reject` code 7 (no match).
+- The room shows spectators the match 3 s (180 ticks) behind real time, so a second tab cannot be used to see enemies live. Welcome carries player id 0.
+- Spectators get the same delta snapshots and events as players and ack them through `Input` messages; the inputs in those messages are ignored, so a watcher cannot steer anyone. An ack for a tick that was not sent yet is ignored.
+- At most 8 spectators per room (`Reject` code 4 beyond that). At match end the pending frames are flushed, then `MatchEnd` (no rating fields) and close. In the browser client, press Watch (or open `?match=ID`).
 
 ### Transport
 

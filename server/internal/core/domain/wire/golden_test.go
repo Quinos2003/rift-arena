@@ -34,6 +34,8 @@ type wireGolden struct {
 	AccHex   string           `json:"accountHex"`
 	MatchEnd MatchEnd         `json:"matchEnd"`
 	MatchHex string           `json:"matchEndHex"`
+	Spectate Spectate         `json:"spectate"`
+	SpecHex  string           `json:"spectateHex"`
 }
 
 type goldenEvent struct {
@@ -64,6 +66,7 @@ func buildWireGolden() wireGolden {
 	hello := Hello{Version: Version, Name: "kite", AccountID: "a_0123456789abcdef01", Secret: "00ff"}
 	rej := Reject{Code: RejectRateLimited, RetryAfter: 1200}
 	acc := Account{AccountID: "a_0123456789abcdef01", Secret: "ab12", Rating: 1523, RD: 201, Games: 4}
+	spec := Spectate{Version: Version, MatchID: "m1700000000-3"}
 	me := MatchEnd{Winner: 1, Score: [2]uint16{12, 50}, RatingBefore: 1500, RatingAfter: 1471, RD: 290}
 	welcome := Welcome{PlayerID: 2, Team: 1, Tick: 0, TickRate: 60, SnapRate: 30, Arena: domain.DefaultArena(),
 		Roster: []domain.RosterEntry{{ID: 1, Team: 0, Name: "a"}, {ID: 2, Team: 1, Name: "b"}}, NextSeq: 77}
@@ -77,6 +80,7 @@ func buildWireGolden() wireGolden {
 		Reject:  rej, RejHex: hex.EncodeToString(EncodeReject(rej)),
 		Account: acc, AccHex: hex.EncodeToString(EncodeAccount(acc)),
 		MatchEnd: me, MatchHex: hex.EncodeToString(EncodeMatchEnd(me)),
+		Spectate: spec, SpecHex: hex.EncodeToString(EncodeSpectate(spec)),
 	}
 }
 
