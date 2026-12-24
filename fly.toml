@@ -1,0 +1,69 @@
+# Fly.io config for one riftd machine in Mumbai. This file is a starting
+# point; nothing in this repository deploys it. Steps, run by hand:
+#
+#   fly apps create <your-app>            # then set `app` below
+#   fly volumes create rift_data --region bom --size 3
+#   fly ips allocate-v4                   # dedicated IPv4: required for UDP, billed monthly
+#   fly secrets set RIFT_PG_DSN='postgres://...'   # optional; accounts are in memory without it
+#   fly deploy
+#   fly scale count 1                     # rooms live in memory on one machine
+#
+# UDP on Fly: the service must be declared with protocol "udp", the app must
+# bind fly-global-services:<port> (not 0.0.0.0) so replies leave from the
+# public address, and it only works on a dedicated IPv4 (not IPv6, not the
+# shared IPv4). WebTransport is not implemented; it would need QUIC on UDP
+# 443 with our own certificate, because the Fly proxy does not terminate QUIC.
+
+app = "rift-arena"
+primary_region = "bom"
+kill_signal = "SIGTERM"
+kill_timeout = "15s"
+
+[build]
+  dockerfile = "Dockerfile"
+  build-target = "fly"
+
+# Appended to the image ENTRYPOINT (which already sets the HTTP, debug,
+# static and replay flags).
+[processes]
+  app = "-udp-addr fly-global-services:7777"
+
+[[mounts]]
+  source = "rift_data"
+  destination = "/data"
+  processes = ["app"]
+
+# HTTP, WebSocket and the replay API through the Fly proxy on 443.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Matches are in memory: a stopped machine ends every running match.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 800
+    hard_limit = 1000 # riftd -max-conns default
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "15s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "2s"
+
+# Game datagrams. Needs the dedicated IPv4 above.
+[[services]]
+  protocol = "udp"
+  internal_port = 7777
+  processes = ["app"]
+
+  [[services.ports]]
+    port = 7777
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"
