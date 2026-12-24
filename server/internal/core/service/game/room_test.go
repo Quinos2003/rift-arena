@@ -63,8 +63,14 @@ func TestWelcomeThenSnapshotsAt30Hz(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		r.Tick()
 	}
-	if got := len(a.take()); got != 30 {
-		t.Fatalf("want 30 snapshots per second, got %d", got)
+	snaps := 0
+	for _, m := range a.take() {
+		if wire.Type(m) == wire.MsgSnapshot {
+			snaps++
+		}
+	}
+	if snaps != 30 {
+		t.Fatalf("want 30 snapshots per second, got %d", snaps)
 	}
 }
 
@@ -341,5 +347,32 @@ func TestRunWaitsReconnectGraceBeforeAbandoning(t *testing.T) {
 	res := <-done
 	if !res.EndedEarly {
 		t.Fatalf("want abandon after grace, got %+v", res)
+	}
+}
+
+func TestWelcomeRepeatsUntilClientSpeaks(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	a.take()
+	count := func() int {
+		n := 0
+		for _, m := range a.take() {
+			if wire.Type(m) == wire.MsgWelcome {
+				n++
+			}
+		}
+		return n
+	}
+	for i := 0; i < 2*welcomeResendTicks; i++ {
+		r.Tick()
+	}
+	if n := count(); n != 2 {
+		t.Fatalf("want 2 repeated welcomes, got %d", n)
+	}
+	a.in <- wire.EncodePing(1)
+	for i := 0; i < 3*welcomeResendTicks; i++ {
+		r.Tick()
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("welcome repeated after the client spoke: %d", n)
 	}
 }

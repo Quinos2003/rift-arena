@@ -46,6 +46,7 @@ type client struct {
 	ackTick    uint32
 	events     []domain.Event
 	connected  bool
+	heard      bool // received anything on the current connection
 }
 
 // Stats are per-client counters for observability and tests.
@@ -153,7 +154,7 @@ func (r *Room) adoptRejoins() {
 			if seat.connected && seat.Conn != rj.conn {
 				_ = seat.Conn.Close()
 			}
-			seat.Conn, seat.connected = rj.conn, true
+			seat.Conn, seat.connected, seat.heard = rj.conn, true, false
 			seat.ackTick, seat.events = 0, nil
 			r.stats[seat.ID].Rejoins++
 			r.welcome(seat)
@@ -187,6 +188,13 @@ func (r *Room) Tick() {
 			c.events = c.events[over:]
 		}
 	}
+	if snap.Tick%welcomeResendTicks == 0 {
+		for _, c := range r.clients {
+			if c.connected && !c.heard {
+				r.welcome(c)
+			}
+		}
+	}
 	if snap.Tick%uint32(r.cfg.SnapshotEvery) == 0 || r.world.Over {
 		r.broadcast(snap)
 	}
@@ -216,7 +224,12 @@ func (r *Room) drain() {
 	}
 }
 
+// welcomeResendTicks is how often Welcome is repeated to a connection that
+// has not spoken yet; on datagram transports the first one may be lost.
+const welcomeResendTicks = 30
+
 func (r *Room) handle(c *client, b []byte) {
+	c.heard = true
 	switch wire.Type(b) {
 	case wire.MsgInput:
 		m, err := wire.DecodeInput(b)

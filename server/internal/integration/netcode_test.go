@@ -63,7 +63,9 @@ func (h *harness) step(bots []bot) {
 				if err != nil {
 					h.t.Fatal(err)
 				}
-				h.clients[i] = predict.New(w)
+				if h.clients[i] == nil { // repeated Welcomes are expected until we speak
+					h.clients[i] = predict.New(w)
+				}
 			case wire.MsgSnapshot:
 				if c := h.clients[i]; c != nil {
 					_ = c.HandleSnapshot(b) // missing bases are expected under loss
