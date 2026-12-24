@@ -28,6 +28,8 @@ type wireGolden struct {
 	HelloHex string           `json:"helloHex"`
 	Hello    Hello            `json:"hello"`
 	Welcome  string           `json:"welcomeHex"`
+	Reject   Reject           `json:"reject"`
+	RejHex   string           `json:"rejectHex"`
 	Account  Account          `json:"account"`
 	AccHex   string           `json:"accountHex"`
 	MatchEnd MatchEnd         `json:"matchEnd"`
@@ -60,6 +62,7 @@ func buildWireGolden() wireGolden {
 		{Seq: 8, Buttons: domain.BtnRight, Aim: 12, ViewTick: 39, ViewFrac: 0},
 	}}
 	hello := Hello{Version: Version, Name: "kite", AccountID: "a_0123456789abcdef01", Secret: "00ff"}
+	rej := Reject{Code: RejectRateLimited, RetryAfter: 1200}
 	acc := Account{AccountID: "a_0123456789abcdef01", Secret: "ab12", Rating: 1523, RD: 201, Games: 4}
 	me := MatchEnd{Winner: 1, Score: [2]uint16{12, 50}, RatingBefore: 1500, RatingAfter: 1471, RD: 290}
 	welcome := Welcome{PlayerID: 2, Team: 1, Tick: 0, TickRate: 60, SnapRate: 30, Arena: domain.DefaultArena(),
@@ -71,6 +74,7 @@ func buildWireGolden() wireGolden {
 		Input: in, InputHex: hex.EncodeToString(EncodeInput(in)),
 		Hello: hello, HelloHex: hex.EncodeToString(EncodeHello(hello)),
 		Welcome: hex.EncodeToString(EncodeWelcome(welcome)),
+		Reject:  rej, RejHex: hex.EncodeToString(EncodeReject(rej)),
 		Account: acc, AccHex: hex.EncodeToString(EncodeAccount(acc)),
 		MatchEnd: me, MatchHex: hex.EncodeToString(EncodeMatchEnd(me)),
 	}

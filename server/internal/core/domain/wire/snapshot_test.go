@@ -156,6 +156,10 @@ func TestSmallMessagesRoundTrip(t *testing.T) {
 	if got, err := DecodeHello(EncodeHello(h)); err != nil || got != h {
 		t.Fatalf("hello %+v %v", got, err)
 	}
+	rj := Reject{Code: RejectAuth, RetryAfter: 7}
+	if got, err := DecodeReject(EncodeReject(rj)); err != nil || got != rj {
+		t.Fatalf("reject %+v %v", got, err)
+	}
 	ac := Account{AccountID: "a_1", Secret: "ff", Rating: 1488, RD: 290, Games: 7}
 	if got, err := DecodeAccount(EncodeAccount(ac)); err != nil || got != ac {
 		t.Fatalf("account %+v %v", got, err)

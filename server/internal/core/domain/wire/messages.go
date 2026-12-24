@@ -21,6 +21,17 @@ const (
 	MsgPing     uint8 = 0x07
 	MsgPong     uint8 = 0x08
 	MsgAccount  uint8 = 0x09
+	MsgReject   uint8 = 0x0A
+)
+
+// Reject codes. The client maps each to a fixed message; the server never
+// sends internal error text.
+const (
+	RejectVersion     uint8 = 1 // protocol version mismatch
+	RejectAuth        uint8 = 2 // unknown account or wrong secret
+	RejectRateLimited uint8 = 3 // too many registrations from this address
+	RejectFull        uint8 = 4 // account or connection capacity reached
+	RejectInternal    uint8 = 5 // server-side failure
 )
 
 // MaxInputsPerPacket bounds the redundant input window a client may send.
@@ -102,6 +113,29 @@ func DecodeAccount(b []byte) (Account, error) {
 		return Account{}, err
 	}
 	m := Account{AccountID: r.Str(32), Secret: r.Str(64), Rating: int32(r.Zz()), RD: r.U16(), Games: uint32(r.Uv())}
+	return m, r.Err
+}
+
+// Reject tells the client why the server is about to close the connection.
+type Reject struct {
+	Code       uint8
+	RetryAfter uint32 // seconds, 0 if not applicable
+}
+
+func EncodeReject(m Reject) []byte {
+	w := Writer{}
+	w.U8(MsgReject)
+	w.U8(m.Code)
+	w.U32(m.RetryAfter)
+	return w.B
+}
+
+func DecodeReject(b []byte) (Reject, error) {
+	r := Reader{B: b}
+	if err := expect(&r, MsgReject); err != nil {
+		return Reject{}, err
+	}
+	m := Reject{Code: r.U8(), RetryAfter: r.U32()}
 	return m, r.Err
 }
 
