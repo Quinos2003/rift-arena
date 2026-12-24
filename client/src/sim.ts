@@ -16,6 +16,15 @@ export const BTN_LEFT = 1 << 2;
 export const BTN_RIGHT = 1 << 3;
 export const BTN_FIRE = 1 << 4;
 
+// Weapons, mirroring server/internal/core/domain/weapons.go. Selection rides
+// in button bits 5-6 (0 keeps the held weapon, w+1 selects weapon w).
+export const WEAPONS = ["rifle", "scattergun", "lance"] as const;
+export const BTN_WEAPON_MASK = 3 << 5;
+
+export function btnSelect(weapon: number): number {
+  return ((weapon + 1) << 5) & BTN_WEAPON_MASK;
+}
+
 export interface Vec {
   x: number;
   y: number;

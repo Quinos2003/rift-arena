@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { aimFromAngle, move } from "./sim";
+import { aimFromAngle, btnSelect, move, WEAPONS } from "./sim";
 import type { Arena, Vec } from "./sim";
 
 interface Golden {
@@ -31,5 +31,12 @@ describe("movement", () => {
     expect(aimFromAngle(Math.PI)).toBe(32768);
     expect(aimFromAngle(-Math.PI / 2)).toBe(49152);
     expect(aimFromAngle(2 * Math.PI - 1e-9)).toBe(0);
+  });
+});
+
+describe("weapon selection bits", () => {
+  it("match the server layout (bits 5-6, w+1, 0 keeps)", () => {
+    expect(WEAPONS.map((_, i) => btnSelect(i))).toEqual([0x20, 0x40, 0x60]);
+    expect(WEAPONS.map((_, i) => btnSelect(i)).every((b) => (b & 0x1f) === 0)).toBe(true);
   });
 });

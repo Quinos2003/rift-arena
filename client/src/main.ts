@@ -10,6 +10,7 @@ import {
   EV_KILL,
   EV_SHOT,
   FLAG_ALIVE,
+  weaponOf,
   MSG_ACCOUNT,
   MSG_MATCH_END,
   MSG_REJECT,
@@ -31,6 +32,8 @@ import {
   BTN_LEFT,
   BTN_RIGHT,
   BTN_UP,
+  btnSelect,
+  WEAPONS,
   MAX_HP,
   PLAYER_RADIUS,
   SUB_PX,
@@ -94,7 +97,15 @@ const keys = new Set<string>();
 let mouse = { x: 0, y: 0 };
 let firing = false;
 
-addEventListener("keydown", (e) => keys.add(e.code));
+// Selected weapon is sent every tick; re-selecting the held weapon is a no-op
+// on the server, so a lost input never leaves the selection behind.
+let weapon = 0;
+
+addEventListener("keydown", (e) => {
+  keys.add(e.code);
+  const n = ["Digit1", "Digit2", "Digit3"].indexOf(e.code);
+  if (n >= 0 && n < WEAPONS.length) weapon = n;
+});
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("blur", () => {
   keys.clear();
@@ -252,7 +263,7 @@ function sampleButtons(): number {
   if (keys.has("KeyA") || keys.has("ArrowLeft")) b |= BTN_LEFT;
   if (keys.has("KeyD") || keys.has("ArrowRight")) b |= BTN_RIGHT;
   if (firing) b |= BTN_FIRE;
-  return b;
+  return b | btnSelect(weapon);
 }
 
 let last = performance.now();
@@ -402,6 +413,11 @@ function draw(now: number) {
     `snap ${pred.lastSnapshotBytes} B`,
     `mispredict ${pred.mispredictions}`,
   ];
+  if (me) {
+    ctx.fillStyle = "#e6edf3";
+    ctx.fillText(`[1-3] ${WEAPONS[weaponOf(me.flags)] ?? "?"}`, 12 * dpr, canvas.height - 30 * dpr);
+    ctx.fillStyle = "#8b949e";
+  }
   ctx.fillText(stats.join("   "), 12 * dpr, canvas.height - 10 * dpr);
   if (me && (me.flags & FLAG_ALIVE) === 0) {
     ctx.textAlign = "center";
