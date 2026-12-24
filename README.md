@@ -214,7 +214,7 @@ cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1 -fill-wait
 
 The server binds to `127.0.0.1:8080` by default; pass `-addr :8080` to accept connections from other machines.
 
-Accounts live in memory unless `RIFT_PG_DSN` is set (for example `postgres://rift@127.0.0.1:5432/rift?sslmode=disable`); the schema is created on start. The Postgres adapter test runs when `RIFT_TEST_PG_DSN` points at a disposable database.
+Accounts live in memory unless `RIFT_PG_DSN` is set (for example `postgres://rift@127.0.0.1:5432/rift?sslmode=disable`); the schema is created on start. The Postgres adapter tests run when `RIFT_TEST_PG_DSN` points at a disposable database (they drop and recreate `accounts`); set `RIFT_REQUIRE_POSTGRES=1` to make a missing DSN fail instead of skip. Migrations run in one transaction under an advisory lock, writes are version compare-and-swap with a 2 s lock timeout, and transient failures (serialization, deadlock, lock timeout) surface as retryable.
 
 Useful flags: `-arena open` (wall-free map), `-net-latency 60ms -net-jitter 15ms -net-loss 0.03` (condition every connection), `-replays DIR`.
 
