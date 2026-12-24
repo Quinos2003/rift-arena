@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -16,11 +15,10 @@ import (
 	"github.com/Quinos2003/rift-arena/server/internal/core/domain"
 	"github.com/Quinos2003/rift-arena/server/internal/core/domain/wire"
 	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
+	"github.com/Quinos2003/rift-arena/server/internal/core/service/accounts"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/game"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/matchmaking"
 )
-
-var tokenRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 
 // Config tunes the lobby.
 type Config struct {
@@ -45,7 +43,8 @@ func DefaultConfig() Config {
 // Deps are the ports the lobby drives.
 type Deps struct {
 	Transport ports.Transport
-	Ratings   ports.RatingStore
+	Accounts  ports.AccountStore
+	Entropy   ports.Entropy
 	Replays   ports.ReplayStore
 	Clock     ports.Clock
 	Log       *slog.Logger
@@ -53,17 +52,23 @@ type Deps struct {
 
 // Lobby is the server's front door.
 type Lobby struct {
-	cfg     Config
-	deps    Deps
-	mm      *matchmaking.Matchmaker
-	joins   chan *matchmaking.Ticket
-	matches int
-	wg      sync.WaitGroup
+	cfg      Config
+	deps     Deps
+	mm       *matchmaking.Matchmaker
+	accounts *accounts.Service
+	joins    chan *matchmaking.Ticket
+	matches  int
+	wg       sync.WaitGroup
 }
 
 // New creates a lobby.
 func New(cfg Config, deps Deps) *Lobby {
-	return &Lobby{cfg: cfg, deps: deps, mm: matchmaking.New(cfg.Matchmaking, deps.Clock), joins: make(chan *matchmaking.Ticket, 64)}
+	return &Lobby{
+		cfg: cfg, deps: deps,
+		mm:       matchmaking.New(cfg.Matchmaking, deps.Clock),
+		accounts: accounts.New(deps.Accounts, deps.Entropy, deps.Clock),
+		joins:    make(chan *matchmaking.Ticket, 64),
+	}
 }
 
 // Run serves until ctx ends, then waits for running matches to finish.
@@ -140,25 +145,50 @@ func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
 		return
 	}
 	h, err := wire.DecodeHello(b)
-	if err != nil || h.Version != wire.Version || !tokenRe.MatchString(h.Token) {
+	if err != nil || h.Version != wire.Version {
 		l.deps.Log.Warn("bad hello", "conn", c.ID(), "err", err, "version", h.Version)
 		_ = c.Close()
 		return
 	}
-	r, ok, err := l.deps.Ratings.Get(ctx, h.Token)
+	acct, err := l.identify(ctx, c, h)
 	if err != nil {
-		l.deps.Log.Error("rating lookup", "err", err)
+		l.deps.Log.Warn("auth failed", "conn", c.ID(), "err", err)
 		_ = c.Close()
 		return
 	}
-	if !ok {
-		r = domain.NewRating()
-	}
 	select {
-	case l.joins <- &matchmaking.Ticket{Token: h.Token, Name: sanitizeName(h.Name), Rating: r, Conn: c}:
+	case l.joins <- &matchmaking.Ticket{Token: acct.ID, Name: acct.Name, Rating: acct.Rating, Conn: c}:
 	case <-ctx.Done():
 		_ = c.Close()
 	}
+}
+
+// identify registers a new account or authenticates an existing one, and
+// tells the client who it is (with the secret only on registration).
+func (l *Lobby) identify(ctx context.Context, c ports.Conn, h wire.Hello) (domain.Account, error) {
+	name := sanitizeName(h.Name)
+	var (
+		acct   domain.Account
+		secret string
+		err    error
+	)
+	if h.AccountID == "" {
+		acct, secret, err = l.accounts.Register(ctx, name)
+	} else {
+		acct, err = l.accounts.Authenticate(ctx, h.AccountID, h.Secret)
+		if err == nil && acct.Name != name {
+			acct.Name = name
+			err = l.deps.Accounts.Update(ctx, acct)
+		}
+	}
+	if err != nil {
+		return domain.Account{}, err
+	}
+	_ = c.Send(wire.EncodeAccount(wire.Account{
+		AccountID: acct.ID, Secret: secret, Rating: int32(math.Round(acct.Rating.R)),
+		RD: uint16(math.Round(acct.Rating.RD)), Games: uint32(acct.Games),
+	}))
+	return acct, nil
 }
 
 // prune drops queued players whose connection closed and answers pings.
@@ -220,6 +250,22 @@ func (l *Lobby) start(ctx context.Context, p matchmaking.Plan) {
 	}()
 }
 
+func (l *Lobby) saveResult(ctx context.Context, id string, r domain.Rating, won bool) {
+	a, ok, err := l.deps.Accounts.Get(ctx, id)
+	if err != nil || !ok {
+		l.deps.Log.Error("account lookup", "account", id, "err", err)
+		return
+	}
+	a.Rating = r
+	a.Games++
+	if won {
+		a.Wins++
+	}
+	if err := l.deps.Accounts.Update(ctx, a); err != nil {
+		l.deps.Log.Error("account store", "account", id, "err", err)
+	}
+}
+
 // finish rates the match, stores the replay and tells every player.
 func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]domain.Rating, rated bool) {
 	after := map[string]domain.Rating{}
@@ -234,9 +280,7 @@ func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]d
 		for side := range out {
 			for i, r := range out[side] {
 				after[tokens[side][i]] = r
-				if err := l.deps.Ratings.Put(ctx, tokens[side][i], r); err != nil {
-					l.deps.Log.Error("rating store", "err", err)
-				}
+				l.saveResult(ctx, tokens[side][i], r, res.Winner == int8(side))
 			}
 		}
 	}

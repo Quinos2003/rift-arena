@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"log/slog"
 	"sync"
@@ -86,7 +87,7 @@ func TestLobbyRunsRankedMatchEndToEnd(t *testing.T) {
 	defer cancel()
 	clk := &stepClock{now: time.Unix(2_000_000, 0)}
 	ln := memnet.NewListener(4096)
-	ratings := memstore.NewRatings()
+	accts := memstore.NewAccounts()
 	replays, err := filereplay.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -95,15 +96,16 @@ func TestLobbyRunsRankedMatchEndToEnd(t *testing.T) {
 	cfg.ArenaID = "open"
 	cfg.Matchmaking.MinTeam, cfg.Matchmaking.MaxTeam, cfg.Matchmaking.FillWait = 1, 1, 0
 	lb := lobby.New(cfg, lobby.Deps{
-		Transport: ln, Ratings: ratings, Replays: replays, Clock: clk,
+		Transport: ln, Accounts: accts, Entropy: rand.Reader, Replays: replays, Clock: clk,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	done := make(chan error, 1)
 	go func() { done <- lb.Run(ctx) }()
 
 	shooter, target := ln.Dial(), ln.Dial()
-	_ = shooter.Send(wire.EncodeHello(wire.Hello{Version: wire.Version, Name: "shooter", Token: "token-shooter"}))
-	_ = target.Send(wire.EncodeHello(wire.Hello{Version: wire.Version, Name: "target", Token: "token-target"}))
+	_ = shooter.Send(wire.EncodeHello(wire.Hello{Version: wire.Version, Name: "shooter"}))
+	_ = target.Send(wire.EncodeHello(wire.Hello{Version: wire.Version, Name: "target"}))
+	var targetID string
 
 	clk.waitTickers(t, 1) // lobby queue ticker
 	var me wire.Welcome
@@ -111,6 +113,15 @@ func TestLobbyRunsRankedMatchEndToEnd(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); !welcomed && time.Now().Before(deadline); {
 		time.Sleep(time.Millisecond) // let handshake goroutines run
 		clk.Advance(cfg.QueueTick)
+		for len(target.Recv()) > 0 {
+			if b := <-target.Recv(); wire.Type(b) == wire.MsgAccount {
+				a, err := wire.DecodeAccount(b)
+				if err != nil || a.Secret == "" {
+					t.Fatalf("registration must return a secret: %+v %v", a, err)
+				}
+				targetID = a.AccountID
+			}
+		}
 		for len(shooter.Recv()) > 0 {
 			b := <-shooter.Recv()
 			if wire.Type(b) == wire.MsgWelcome {
@@ -167,9 +178,9 @@ func TestLobbyRunsRankedMatchEndToEnd(t *testing.T) {
 	if end.Winner != int8(me.Team) || end.Score[me.Team] != domain.KillTarget || end.RatingAfter <= end.RatingBefore {
 		t.Fatalf("match end %+v", end)
 	}
-	r, ok, _ := ratings.Get(ctx, "token-target")
-	if !ok || r.R >= domain.DefaultRating {
-		t.Fatalf("loser rating not lowered: %+v", r)
+	acct, ok, _ := accts.Get(ctx, targetID)
+	if !ok || acct.Rating.R >= domain.DefaultRating || acct.Games != 1 || acct.Wins != 0 {
+		t.Fatalf("loser account not updated: %+v", acct)
 	}
 
 	cancel()
