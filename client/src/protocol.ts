@@ -195,6 +195,14 @@ export class Reader {
     const u = this.uv();
     return u % 2 === 0 ? u / 2 : -(u + 1) / 2;
   }
+  blob(max: number): Uint8Array {
+    const n = this.uv();
+    if (n > max) throw new Error("wire: blob too long");
+    this.need(n);
+    const b = this.b.subarray(this.i, this.i + n);
+    this.i += n;
+    return b;
+  }
   str(max: number): string {
     const n = this.uv();
     if (n > max) throw new Error("wire: string too long");
@@ -400,4 +408,36 @@ export function rejectMessage(r: Reject): string {
     default:
       return "Something went wrong on the server. Try again.";
   }
+}
+
+// Replay streams, mirroring server/internal/core/domain/wire/replaystream.go:
+// "RIFTRPL1" | blob Welcome | u8 frameEvery | uv n | n x blob Snapshot.
+const REPLAY_MAGIC = "RIFTRPL1";
+export const MAX_REPLAY_FRAMES = 40_000;
+const MAX_REPLAY_FRAME_BYTES = 16 << 10;
+
+export interface ReplayStream {
+  welcome: Welcome;
+  frameEvery: number;
+  /** Decoded frames in order; each was a delta against the one before. */
+  frames: SnapshotMsg[];
+}
+
+export function decodeReplayStream(b: Uint8Array): ReplayStream {
+  if (b.length < REPLAY_MAGIC.length || dec.decode(b.subarray(0, REPLAY_MAGIC.length)) !== REPLAY_MAGIC) {
+    throw new Error("wire: not a replay stream");
+  }
+  const r = new Reader(b.subarray(REPLAY_MAGIC.length));
+  const welcome = decodeWelcome(r.blob(64 << 10));
+  const frameEvery = r.u8();
+  const n = r.uv();
+  if (n > MAX_REPLAY_FRAMES) throw new Error("wire: too many replay frames");
+  const frames: SnapshotMsg[] = [];
+  let prev: Snapshot | undefined;
+  for (let i = 0; i < n; i++) {
+    const m = decodeSnapshot(r.blob(MAX_REPLAY_FRAME_BYTES), (t) => (prev && prev.tick === t ? prev : undefined));
+    frames.push(m);
+    prev = m.snap;
+  }
+  return { welcome, frameEvery, frames };
 }
