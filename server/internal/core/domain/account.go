@@ -14,4 +14,7 @@ type Account struct {
 	Dodges      int       // matches left before the end
 	LockedUntil time.Time // matchmaking lockout from the dodge penalty
 	CreatedAt   time.Time
+	// Version is the optimistic-concurrency token: stores only accept an
+	// Update whose Version matches the stored row, then increment it.
+	Version int64
 }

@@ -34,11 +34,22 @@ type Transport interface {
 // ErrNotFound is returned by stores when a record does not exist.
 var ErrNotFound = errors.New("not found")
 
-// AccountStore persists accounts. Update replaces the stored record.
+// ErrConflict is returned by Update when the record changed since it was
+// read (Version mismatch). Callers re-read and reapply.
+var ErrConflict = errors.New("concurrent update")
+
+// AccountStore persists accounts. Update writes a only if the stored
+// Version equals a.Version, and bumps the stored Version.
 type AccountStore interface {
 	Create(ctx context.Context, a domain.Account) error
 	Get(ctx context.Context, id string) (domain.Account, bool, error)
 	Update(ctx context.Context, a domain.Account) error
+	Count(ctx context.Context) (int, error)
+}
+
+// PeerAddressed is implemented by connections that know the peer's IP.
+type PeerAddressed interface {
+	RemoteAddr() string
 }
 
 // Entropy is a source of cryptographically secure random bytes

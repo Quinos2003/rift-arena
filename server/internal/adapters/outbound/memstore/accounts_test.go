@@ -24,8 +24,15 @@ func TestAccountsCRUD(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok, _ := s.Get(ctx, "a1")
-	if !ok || got.Games != 3 {
+	if !ok || got.Games != 3 || got.Version != 1 {
 		t.Fatalf("got %+v", got)
+	}
+	// A second writer still holding version 0 loses.
+	if err := s.Update(ctx, a); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("stale update: %v", err)
+	}
+	if n, _ := s.Count(ctx); n != 1 {
+		t.Fatalf("count %d", n)
 	}
 	if err := s.Update(ctx, domain.Account{ID: "nope"}); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("update missing: %v", err)

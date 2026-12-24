@@ -5,6 +5,7 @@ package lobby
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -178,7 +179,7 @@ func (l *Lobby) identify(ctx context.Context, c ports.Conn, h wire.Hello) (domai
 		acct, err = l.accounts.Authenticate(ctx, h.AccountID, h.Secret)
 		if err == nil && acct.Name != name {
 			acct.Name = name
-			err = l.deps.Accounts.Update(ctx, acct)
+			err = l.updateAccount(ctx, acct.ID, func(a *domain.Account) { a.Name = name })
 		}
 	}
 	if err != nil {
@@ -250,18 +251,34 @@ func (l *Lobby) start(ctx context.Context, p matchmaking.Plan) {
 	}()
 }
 
+// updateAccount applies change to the current stored account, re-reading and
+// retrying when another writer got there first (optimistic concurrency).
+func (l *Lobby) updateAccount(ctx context.Context, id string, change func(*domain.Account)) error {
+	for attempt := 0; ; attempt++ {
+		a, ok, err := l.deps.Accounts.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ports.ErrNotFound
+		}
+		change(&a)
+		err = l.deps.Accounts.Update(ctx, a)
+		if !errors.Is(err, ports.ErrConflict) || attempt == 4 {
+			return err
+		}
+	}
+}
+
 func (l *Lobby) saveResult(ctx context.Context, id string, r domain.Rating, won bool) {
-	a, ok, err := l.deps.Accounts.Get(ctx, id)
-	if err != nil || !ok {
-		l.deps.Log.Error("account lookup", "account", id, "err", err)
-		return
-	}
-	a.Rating = r
-	a.Games++
-	if won {
-		a.Wins++
-	}
-	if err := l.deps.Accounts.Update(ctx, a); err != nil {
+	err := l.updateAccount(ctx, id, func(a *domain.Account) {
+		a.Rating = r
+		a.Games++
+		if won {
+			a.Wins++
+		}
+	})
+	if err != nil {
 		l.deps.Log.Error("account store", "account", id, "err", err)
 	}
 }

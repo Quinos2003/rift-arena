@@ -43,9 +43,20 @@ func (s *Accounts) Get(_ context.Context, id string) (domain.Account, bool, erro
 func (s *Accounts) Update(_ context.Context, a domain.Account) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.m[a.ID]; !ok {
+	cur, ok := s.m[a.ID]
+	if !ok {
 		return ports.ErrNotFound
 	}
+	if cur.Version != a.Version {
+		return ports.ErrConflict
+	}
+	a.Version++
 	s.m[a.ID] = a
 	return nil
+}
+
+func (s *Accounts) Count(context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.m), nil
 }

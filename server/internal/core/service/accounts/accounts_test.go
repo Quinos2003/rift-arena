@@ -33,6 +33,11 @@ func (s *store) Get(_ context.Context, id string) (domain.Account, bool, error) 
 func (s *store) Update(_ context.Context, a domain.Account) error {
 	return s.Create(context.Background(), a)
 }
+func (s *store) Count(context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.m), nil
+}
 
 type clock struct{}
 
