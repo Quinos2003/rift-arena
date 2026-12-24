@@ -164,6 +164,10 @@ func TestSmallMessagesRoundTrip(t *testing.T) {
 	if got, err := DecodeAccount(EncodeAccount(ac)); err != nil || got != ac {
 		t.Fatalf("account %+v %v", got, err)
 	}
+	sp := Spectate{Version: Version, MatchID: "m1-2"}
+	if got, err := DecodeSpectate(EncodeSpectate(sp)); err != nil || got != sp {
+		t.Fatalf("spectate %+v %v", got, err)
+	}
 	q := Queue{Waiting: 3, Needed: 6, Window: 150}
 	if got, err := DecodeQueue(EncodeQueue(q)); err != nil || got != q {
 		t.Fatalf("queue %+v %v", got, err)
