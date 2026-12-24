@@ -58,8 +58,11 @@ type Lobby struct {
 	mm       *matchmaking.Matchmaker
 	accounts *accounts.Service
 	joins    chan *matchmaking.Ticket
-	matches  int
-	wg       sync.WaitGroup
+
+	mu      sync.Mutex
+	active  map[string]*game.Room // account id -> running match
+	matches int
+	wg      sync.WaitGroup
 }
 
 // New creates a lobby.
@@ -69,6 +72,7 @@ func New(cfg Config, deps Deps) *Lobby {
 		mm:       matchmaking.New(cfg.Matchmaking, deps.Clock),
 		accounts: accounts.New(deps.Accounts, deps.Entropy, deps.Clock),
 		joins:    make(chan *matchmaking.Ticket, 64),
+		active:   map[string]*game.Room{},
 	}
 }
 
@@ -157,6 +161,20 @@ func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
 		// Never log the Hello itself: it carries the secret.
 		l.deps.Log.Warn("identify failed", "conn", c.ID(), "account", h.AccountID, "err", err)
 		_ = c.Send(wire.EncodeReject(rejectCode(err)))
+		_ = c.Close()
+		return
+	}
+	if room := l.activeRoom(acct.ID); room != nil {
+		if !room.Rejoin(acct.ID, c) {
+			_ = c.Send(wire.EncodeReject(wire.Reject{Code: wire.RejectInternal}))
+			_ = c.Close()
+			return
+		}
+		l.deps.Log.Info("rejoined", "account", acct.ID)
+		return
+	}
+	if wait := acct.LockedUntil.Sub(l.deps.Clock.Now()); wait > 0 {
+		_ = c.Send(wire.EncodeReject(wire.Reject{Code: wire.RejectLocked, RetryAfter: uint32(math.Ceil(wait.Seconds()))}))
 		_ = c.Close()
 		return
 	}
@@ -268,11 +286,16 @@ func (l *Lobby) start(ctx context.Context, p matchmaking.Plan) {
 	}
 	l.deps.Log.Info("match start", "match", id, "players", len(seats), "arena", l.cfg.ArenaID)
 	room := game.NewRoom(id, domain.ArenaByID(l.cfg.ArenaID), seats, seed, l.cfg.Game)
+	l.mu.Lock()
+	for _, s := range seats {
+		l.active[s.Token] = room
+	}
+	l.mu.Unlock()
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
 		res := room.Run(ctx, l.deps.Clock)
-		l.finish(context.WithoutCancel(ctx), res, ratings, ctx.Err() == nil)
+		l.finish(context.WithoutCancel(ctx), res, ratings, ctx.Err() != nil)
 	}()
 }
 
@@ -296,22 +319,20 @@ func (l *Lobby) updateAccount(ctx context.Context, id string, change func(*domai
 	}
 }
 
-func (l *Lobby) saveResult(ctx context.Context, id string, r domain.Rating, won bool) {
-	err := l.updateAccount(ctx, id, func(a *domain.Account) {
-		a.Rating = r
-		a.Games++
-		if won {
-			a.Wins++
-		}
-	})
-	if err != nil {
-		l.deps.Log.Error("account store", "account", id, "err", err)
-	}
+// Dodge lockouts double per early exit: 1, 2, 4, 8, then 15 minutes.
+func lockout(dodges int) time.Duration {
+	d := time.Minute << min(max(dodges-1, 0), 4)
+	return min(d, 15*time.Minute)
 }
 
-// finish rates the match, stores the replay and tells every player.
-func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]domain.Rating, rated bool) {
+// finish settles a match. A completed match is rated; players who were gone
+// at the end are rated as a loss whatever their team did and get a dodge
+// penalty. A match abandoned by everyone is not rated at all: every leaver
+// only gets the dodge penalty. A server shutdown changes nothing.
+func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]domain.Rating, shutdown bool) {
+	defer l.clearActive(res)
 	after := map[string]domain.Rating{}
+	rated := !shutdown && !res.EndedEarly
 	if rated {
 		var teams [2][]domain.Rating
 		var tokens [2][]string
@@ -319,12 +340,43 @@ func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]d
 			teams[p.Team] = append(teams[p.Team], before[p.Token])
 			tokens[p.Team] = append(tokens[p.Team], p.Token)
 		}
+		comp := [2]domain.Rating{domain.TeamComposite(teams[0]), domain.TeamComposite(teams[1])}
 		out := matchmaking.RateMatch(teams, res.Winner)
 		for side := range out {
 			for i, r := range out[side] {
 				after[tokens[side][i]] = r
-				l.saveResult(ctx, tokens[side][i], r, res.Winner == int8(side))
 			}
+		}
+		for _, p := range res.Players {
+			if p.Left {
+				after[p.Token] = domain.UpdateRating(before[p.Token],
+					[]domain.GameResult{{Opp: comp[1-p.Team], Score: 0}}, domain.GlickoTau)
+			}
+		}
+	}
+	now := l.deps.Clock.Now()
+	for _, p := range res.Players {
+		r, hasRating := after[p.Token]
+		penalize := p.Left && !shutdown
+		if !hasRating && !penalize {
+			continue
+		}
+		won := !p.Left && res.Winner == int8(p.Team)
+		err := l.updateAccount(ctx, p.Token, func(a *domain.Account) {
+			if hasRating {
+				a.Rating = r
+				a.Games++
+				if won {
+					a.Wins++
+				}
+			}
+			if penalize {
+				a.Dodges++
+				a.LockedUntil = now.Add(lockout(a.Dodges))
+			}
+		})
+		if err != nil {
+			l.deps.Log.Error("account store", "account", p.Token, "err", err)
 		}
 	}
 	if _, err := l.deps.Replays.Save(ctx, res.Replay); err != nil {
@@ -343,4 +395,18 @@ func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]d
 	}
 	l.deps.Log.Info("match end", "match", res.MatchID, "winner", res.Winner, "score", res.Score,
 		"ticks", res.Replay.FinalTick, "early", res.EndedEarly, "rated", rated)
+}
+
+func (l *Lobby) activeRoom(token string) *game.Room {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.active[token]
+}
+
+func (l *Lobby) clearActive(res game.Result) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, p := range res.Players {
+		delete(l.active, p.Token)
+	}
 }
