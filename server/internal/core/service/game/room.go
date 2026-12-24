@@ -213,7 +213,7 @@ func (r *Room) Tick() {
 
 // validButtons are the input bits the simulation understands; anything else
 // a client sets is cleared before it reaches the world or the replay.
-const validButtons = domain.BtnUp | domain.BtnDown | domain.BtnLeft | domain.BtnRight | domain.BtnFire
+const validButtons = domain.BtnUp | domain.BtnDown | domain.BtnLeft | domain.BtnRight | domain.BtnFire | domain.BtnWeaponMask
 
 // drain reads waiting messages without blocking, at most MaxMsgsPerTick per
 // connection so one flooding client cannot stall the tick.

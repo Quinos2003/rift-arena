@@ -8,7 +8,7 @@ import (
 )
 
 // Version is bumped on any incompatible change to the wire format.
-const Version = 3
+const Version = 4
 
 // Message types (first byte of every message).
 const (
