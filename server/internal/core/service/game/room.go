@@ -16,15 +16,17 @@ const TickDuration = time.Second / domain.TickRate
 
 // Config tunes the room.
 type Config struct {
-	SnapshotEvery int // send a snapshot every N ticks (2 = 30 Hz)
-	MaxQueued     int // per-player input queue cap
-	CatchUpAt     int // queue length above which 2 inputs are applied per tick
-	MaxEvents     int // per-client pending event cap between snapshots
+	SnapshotEvery  int // send a snapshot every N ticks (2 = 30 Hz)
+	MaxQueued      int // per-player input queue cap
+	CatchUpAt      int // queue length above which 2 inputs are applied per tick
+	MaxEvents      int // per-client pending event cap between snapshots
+	MaxMsgsPerTick int // messages read per connection per tick; the rest wait
+	MaxSeqGap      int // inputs further than this ahead of the last queued seq are rejected
 }
 
 // DefaultConfig is used by the server binary.
 func DefaultConfig() Config {
-	return Config{SnapshotEvery: 2, MaxQueued: 32, CatchUpAt: 4, MaxEvents: 64}
+	return Config{SnapshotEvery: 2, MaxQueued: 32, CatchUpAt: 4, MaxEvents: 64, MaxMsgsPerTick: 8, MaxSeqGap: 64}
 }
 
 // Seat is a player assigned to the room by matchmaking.
@@ -53,6 +55,7 @@ type Stats struct {
 	InputsApplied  int
 	DupInputs      int
 	DroppedInputs  int
+	RejectedInputs int
 }
 
 // Room is one running match. All methods must be called from one goroutine.
@@ -128,10 +131,15 @@ func (r *Room) Tick() {
 	}
 }
 
-// drain reads every message waiting on every connection without blocking.
+// validButtons are the input bits the simulation understands; anything else
+// a client sets is cleared before it reaches the world or the replay.
+const validButtons = domain.BtnUp | domain.BtnDown | domain.BtnLeft | domain.BtnRight | domain.BtnFire
+
+// drain reads waiting messages without blocking, at most MaxMsgsPerTick per
+// connection so one flooding client cannot stall the tick.
 func (r *Room) drain() {
 	for _, c := range r.clients {
-		for c.connected {
+		for n := 0; c.connected && n < r.cfg.MaxMsgsPerTick; n++ {
 			select {
 			case b, ok := <-c.Conn.Recv():
 				if !ok {
@@ -142,7 +150,7 @@ func (r *Room) drain() {
 				continue
 			default:
 			}
-			break
+			n = r.cfg.MaxMsgsPerTick
 		}
 	}
 }
@@ -159,7 +167,14 @@ func (r *Room) handle(c *client, b []byte) {
 			c.ackTick = m.AckTick
 		}
 		st := r.stats[c.ID]
+		// Seqs must move forward by plausible steps; a jump far ahead would
+		// make every later honest input look like a duplicate.
+		if n := len(m.Inputs); n > 0 && m.Inputs[n-1].Seq > c.lastQueued+uint32(r.cfg.MaxSeqGap) {
+			st.RejectedInputs += n
+			return
+		}
 		for _, in := range m.Inputs {
+			in.Buttons &= validButtons
 			if in.Seq <= c.lastQueued {
 				st.DupInputs++
 				continue

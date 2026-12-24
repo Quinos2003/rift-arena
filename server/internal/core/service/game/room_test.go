@@ -208,3 +208,36 @@ func TestRunAbandonsWhenEveryoneLeaves(t *testing.T) {
 		t.Fatalf("result %+v", res)
 	}
 }
+
+func TestInputValidation(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	start := r.World().Player(1).Pos
+	// A seq far in the future is rejected outright.
+	a.in <- wire.EncodeInput(wire.InputMsg{Inputs: []domain.Input{{Seq: 1000, Buttons: domain.BtnDown}}})
+	r.Tick()
+	if p := r.World().Player(1); p.Pos != start || p.LastSeq != 0 || r.Stats(1).RejectedInputs != 1 {
+		t.Fatalf("far-future seq accepted: lastSeq %d stats %+v", p.LastSeq, r.Stats(1))
+	}
+	// Unknown button bits are cleared before the world and the replay see them.
+	a.in <- wire.EncodeInput(wire.InputMsg{Inputs: []domain.Input{{Seq: 1, Buttons: 0xE0 | domain.BtnDown}}})
+	r.Tick()
+	if p := r.World().Player(1); p.LastSeq != 1 || p.Pos.Y != start.Y+domain.MoveSpeed {
+		t.Fatalf("valid input not applied: %+v", p)
+	}
+	rep := r.Result().Replay
+	last := rep.Ticks[len(rep.Ticks)-1].Inputs[0].Inputs[0]
+	if last.Buttons != domain.BtnDown {
+		t.Fatalf("replay recorded raw buttons %08b", last.Buttons)
+	}
+}
+
+func TestDrainIsBoundedPerTick(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	for i := 0; i < 20; i++ {
+		a.in <- wire.EncodePing(uint32(i))
+	}
+	r.Tick()
+	if left := len(a.in); left != 20-DefaultConfig().MaxMsgsPerTick {
+		t.Fatalf("want %d messages left after one tick, got %d", 20-DefaultConfig().MaxMsgsPerTick, left)
+	}
+}
