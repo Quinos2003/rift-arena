@@ -23,11 +23,14 @@ type Config struct {
 	MaxMsgsPerTick int // messages read per connection per tick; the rest wait
 	MaxSeqGap      int // inputs further than this ahead of the last queued seq are rejected
 	ReconnectGrace int // ticks the match keeps running with nobody connected
+	MaxSpectators  int // watchers per room
+	SpectatorDelay int // ticks spectators lag behind the live match
 }
 
 // DefaultConfig is used by the server binary.
 func DefaultConfig() Config {
-	return Config{SnapshotEvery: 2, MaxQueued: 32, CatchUpAt: 4, MaxEvents: 64, MaxMsgsPerTick: 8, MaxSeqGap: 64, ReconnectGrace: 20 * domain.TickRate}
+	return Config{SnapshotEvery: 2, MaxQueued: 32, CatchUpAt: 4, MaxEvents: 64, MaxMsgsPerTick: 8, MaxSeqGap: 64, ReconnectGrace: 20 * domain.TickRate,
+		MaxSpectators: 8, SpectatorDelay: 3 * domain.TickRate}
 }
 
 // Seat is a player assigned to the room by matchmaking.
@@ -84,6 +87,7 @@ type Room struct {
 	rejoins   chan rejoin
 	probe     Probe
 	goneSince uint32 // tick when the last client left; 0 while anyone is connected
+	specs     spectators
 }
 
 type rejoin struct {
@@ -106,6 +110,7 @@ func NewRoom(id string, arena *domain.Arena, seats []Seat, seed uint64, cfg Conf
 		arena: arena, roster: roster,
 		rejoins: make(chan rejoin, 16),
 	}
+	r.specs.joins = make(chan ports.Conn, 16)
 	for _, p := range r.world.Players { // sorted by id
 		for _, s := range seats {
 			if s.ID == p.ID {
@@ -187,7 +192,9 @@ func (r *Room) Tick() {
 		return
 	}
 	r.adoptRejoins()
+	r.adoptSpectators()
 	r.drain()
+	r.drainSpectators()
 	inputs := r.collect()
 	r.world.Step(inputs)
 	r.rec.Record(r.world, inputs)
@@ -206,8 +213,13 @@ func (r *Room) Tick() {
 			}
 		}
 	}
-	if snap.Tick%uint32(r.cfg.SnapshotEvery) == 0 || r.world.Over {
+	snapTick := snap.Tick%uint32(r.cfg.SnapshotEvery) == 0 || r.world.Over
+	if snapTick {
 		r.broadcast(snap)
+	}
+	r.replicateSpectators(snap, snapTick)
+	if r.world.Over {
+		r.endSpectators()
 	}
 }
 
@@ -377,6 +389,7 @@ func (r *Room) Abandon() {
 		r.world.End()
 		r.early = true
 	}
+	r.endSpectators()
 }
 
 // Over reports whether the match has finished.
