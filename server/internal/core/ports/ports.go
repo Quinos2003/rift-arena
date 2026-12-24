@@ -34,6 +34,9 @@ type Transport interface {
 // ErrNotFound is returned by stores when a record does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrExists is returned when creating a record whose id is taken.
+var ErrExists = errors.New("already exists")
+
 // ErrConflict is returned by Update when the record changed since it was
 // read (Version mismatch). Callers re-read and reapply.
 var ErrConflict = errors.New("concurrent update")

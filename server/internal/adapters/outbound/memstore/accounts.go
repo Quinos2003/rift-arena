@@ -2,15 +2,11 @@ package memstore
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"github.com/Quinos2003/rift-arena/server/internal/core/domain"
 	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
 )
-
-// ErrExists is returned when creating an account whose id is taken.
-var ErrExists = errors.New("memstore: account exists")
 
 // Accounts is a concurrency-safe in-memory ports.AccountStore.
 type Accounts struct {
@@ -27,7 +23,7 @@ func (s *Accounts) Create(_ context.Context, a domain.Account) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.m[a.ID]; ok {
-		return ErrExists
+		return ports.ErrExists
 	}
 	s.m[a.ID] = a
 	return nil
