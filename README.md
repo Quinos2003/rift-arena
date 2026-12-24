@@ -91,12 +91,17 @@ Binary, little endian, varints where noted. First byte is the message type.
 | `0x06 MatchEnd` | S to C | winner, scores, rating changes |
 | `0x07 Ping` / `0x08 Pong` | both | client timestamp, for RTT |
 | `0x09 Account` | S to C | account id, secret (only on registration), rating, RD, games |
+| `0x0A Reject` | S to C | code u8, retry-after seconds u32; the server closes right after |
 
 Version mismatch closes the connection.
 
 ### Accounts
 
 The first Hello carries no account. The server registers one and replies with an `Account` message holding the account id and a random 256-bit secret, which the client stores (per `?profile=`). The server keeps only `sha256(secret)` and compares in constant time; an unknown id costs the same work as a wrong secret and returns the same error. Later Hellos send the id and secret.
+
+- Registration is limited per peer address (3 at once, then one per 20 minutes) and by a total account cap; limiter memory is bounded.
+- Failures reach the client as a bare `Reject` code (version, auth, rate limited, full, internal) with an optional retry-after; the client maps codes to fixed text. Internal error text and secrets are never sent or logged.
+- Account updates are optimistic: every row carries a version, `Update` only succeeds against the version that was read, and callers re-read and retry on conflict.
 
 ### Transport
 
