@@ -61,6 +61,13 @@ type Stats struct {
 	Rejoins        int
 }
 
+// Probe receives per-tick timing and per-message bandwidth; see
+// service/metrics.Recorder. A nil Probe is ignored.
+type Probe interface {
+	ObserveTick(d time.Duration)
+	ObserveSend(bytes int)
+}
+
 // Room is one running match. All methods must be called from one goroutine.
 type Room struct {
 	ID      string
@@ -75,6 +82,7 @@ type Room struct {
 	arena     *domain.Arena
 	roster    []domain.RosterEntry
 	rejoins   chan rejoin
+	probe     Probe
 	goneSince uint32 // tick when the last client left; 0 while anyone is connected
 }
 
@@ -163,6 +171,9 @@ func (r *Room) adoptRejoins() {
 		}
 	}
 }
+
+// SetProbe attaches a metrics sink. Call before Run.
+func (r *Room) SetProbe(p Probe) { r.probe = p }
 
 // World exposes the simulation for tests and spectators. Do not mutate.
 func (r *Room) World() *domain.World { return r.world }
@@ -319,6 +330,9 @@ func (r *Room) broadcast(snap *domain.Snapshot) {
 			st.DeltaSnapshots++
 		}
 		_ = c.Conn.Send(msg)
+		if r.probe != nil {
+			r.probe.ObserveSend(len(msg))
+		}
 	}
 }
 
@@ -395,7 +409,11 @@ func (r *Room) Run(ctx context.Context, clock ports.Clock) Result {
 		case now := <-t.C():
 			target := uint32(now.Sub(start) / TickDuration)
 			for steps := 0; r.world.Tick < target && steps < 4 && !r.world.Over; steps++ {
+				began := clock.Now()
 				r.Tick()
+				if r.probe != nil {
+					r.probe.ObserveTick(clock.Now().Sub(began))
+				}
 			}
 			if target > 4 && r.world.Tick < target-4 {
 				start = now.Add(-time.Duration(r.world.Tick) * TickDuration) // drop the backlog

@@ -199,9 +199,20 @@ func (m *manualClock) advance(d time.Duration) {
 	}
 }
 
+type countProbe struct {
+	mu           sync.Mutex
+	ticks, sends int
+	bytes        int
+}
+
+func (p *countProbe) ObserveTick(time.Duration) { p.mu.Lock(); p.ticks++; p.mu.Unlock() }
+func (p *countProbe) ObserveSend(n int)         { p.mu.Lock(); p.sends++; p.bytes += n; p.mu.Unlock() }
+
 func TestRunAbandonsWhenEveryoneLeaves(t *testing.T) {
 	r, a, b := newTestRoom(t)
 	r.cfg.ReconnectGrace = 0
+	probe := &countProbe{}
+	r.SetProbe(probe)
 	clk := &manualClock{now: time.Unix(0, 0), c: make(chan time.Time), stop: make(chan struct{})}
 	done := make(chan Result, 1)
 	go func() { done <- r.Run(context.Background(), clk) }()
@@ -213,6 +224,9 @@ func TestRunAbandonsWhenEveryoneLeaves(t *testing.T) {
 	res := <-done
 	if !res.EndedEarly || res.Replay == nil || res.Replay.FinalTick < 3 {
 		t.Fatalf("result %+v", res)
+	}
+	if probe.ticks != int(res.Replay.FinalTick) || probe.sends == 0 || probe.bytes == 0 {
+		t.Fatalf("probe saw %d ticks for %d, %d sends", probe.ticks, res.Replay.FinalTick, probe.sends)
 	}
 }
 
