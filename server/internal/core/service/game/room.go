@@ -22,11 +22,12 @@ type Config struct {
 	MaxEvents      int // per-client pending event cap between snapshots
 	MaxMsgsPerTick int // messages read per connection per tick; the rest wait
 	MaxSeqGap      int // inputs further than this ahead of the last queued seq are rejected
+	ReconnectGrace int // ticks the match keeps running with nobody connected
 }
 
 // DefaultConfig is used by the server binary.
 func DefaultConfig() Config {
-	return Config{SnapshotEvery: 2, MaxQueued: 32, CatchUpAt: 4, MaxEvents: 64, MaxMsgsPerTick: 8, MaxSeqGap: 64}
+	return Config{SnapshotEvery: 2, MaxQueued: 32, CatchUpAt: 4, MaxEvents: 64, MaxMsgsPerTick: 8, MaxSeqGap: 64, ReconnectGrace: 20 * domain.TickRate}
 }
 
 // Seat is a player assigned to the room by matchmaking.
@@ -56,6 +57,7 @@ type Stats struct {
 	DupInputs      int
 	DroppedInputs  int
 	RejectedInputs int
+	Rejoins        int
 }
 
 // Room is one running match. All methods must be called from one goroutine.
@@ -68,6 +70,16 @@ type Room struct {
 	snaps   [domain.HistoryTicks]*domain.Snapshot
 	stats   map[uint16]*Stats
 	early   bool
+
+	arena     *domain.Arena
+	roster    []domain.RosterEntry
+	rejoins   chan rejoin
+	goneSince uint32 // tick when the last client left; 0 while anyone is connected
+}
+
+type rejoin struct {
+	token string
+	conn  ports.Conn
 }
 
 // NewRoom creates the world, seats players and sends each a Welcome.
@@ -82,6 +94,8 @@ func NewRoom(id string, arena *domain.Arena, seats []Seat, seed uint64, cfg Conf
 		world: domain.NewWorld(arena, roster, seed),
 		rec:   domain.NewRecorder(id, arena, roster, seed),
 		stats: map[uint16]*Stats{},
+		arena: arena, roster: roster,
+		rejoins: make(chan rejoin, 16),
 	}
 	for _, p := range r.world.Players { // sorted by id
 		for _, s := range seats {
@@ -94,13 +108,59 @@ func NewRoom(id string, arena *domain.Arena, seats []Seat, seed uint64, cfg Conf
 	snap := r.world.Snapshot()
 	r.snaps[0] = snap
 	for _, c := range r.clients {
-		_ = c.Conn.Send(wire.EncodeWelcome(wire.Welcome{
-			PlayerID: c.ID, Team: c.Team, Tick: r.world.Tick,
-			TickRate: domain.TickRate, SnapRate: uint8(domain.TickRate / cfg.SnapshotEvery),
-			Arena: arena, Roster: roster,
-		}))
+		r.welcome(c)
 	}
 	return r
+}
+
+func (r *Room) welcome(c *client) {
+	_ = c.Conn.Send(wire.EncodeWelcome(wire.Welcome{
+		PlayerID: c.ID, Team: c.Team, Tick: r.world.Tick,
+		TickRate: domain.TickRate, SnapRate: uint8(domain.TickRate / r.cfg.SnapshotEvery),
+		Arena: r.arena, Roster: r.roster, NextSeq: c.lastQueued + 1,
+	}))
+}
+
+// Rejoin hands a reconnecting player's new connection to the room. It is
+// safe to call from any goroutine; the room adopts the connection at the
+// start of its next tick. It reports false if the room is busy.
+func (r *Room) Rejoin(token string, c ports.Conn) bool {
+	select {
+	case r.rejoins <- rejoin{token: token, conn: c}:
+		return true
+	default:
+		return false
+	}
+}
+
+// adoptRejoins swaps in reconnected players' connections. The seat keeps
+// its world state; the client resumes from lastQueued+1 and receives a full
+// snapshot because its ack resets.
+func (r *Room) adoptRejoins() {
+	for {
+		select {
+		case rj := <-r.rejoins:
+			var seat *client
+			for _, c := range r.clients {
+				if c.Token == rj.token {
+					seat = c
+				}
+			}
+			if seat == nil {
+				_ = rj.conn.Close()
+				continue
+			}
+			if seat.connected && seat.Conn != rj.conn {
+				_ = seat.Conn.Close()
+			}
+			seat.Conn, seat.connected = rj.conn, true
+			seat.ackTick, seat.events = 0, nil
+			r.stats[seat.ID].Rejoins++
+			r.welcome(seat)
+		default:
+			return
+		}
+	}
 }
 
 // World exposes the simulation for tests and spectators. Do not mutate.
@@ -114,6 +174,7 @@ func (r *Room) Tick() {
 	if r.world.Over {
 		return
 	}
+	r.adoptRejoins()
 	r.drain()
 	inputs := r.collect()
 	r.world.Step(inputs)
@@ -248,6 +309,15 @@ func (r *Room) broadcast(snap *domain.Snapshot) {
 	}
 }
 
+func (r *Room) anyConnectedSeat(id uint16) bool {
+	for _, c := range r.clients {
+		if c.ID == id {
+			return c.connected
+		}
+	}
+	return false
+}
+
 func (r *Room) anyConnected() bool {
 	for _, c := range r.clients {
 		if c.connected {
@@ -261,6 +331,7 @@ func (r *Room) anyConnected() bool {
 type PlayerResult struct {
 	Seat
 	Kills, Deaths uint16
+	Left          bool // not connected when the match ended
 }
 
 // Result is the outcome of a finished match.
@@ -292,13 +363,13 @@ func (r *Room) Result() Result {
 	}
 	for _, c := range r.clients {
 		p := r.world.Player(c.ID)
-		res.Players = append(res.Players, PlayerResult{Seat: c.Seat, Kills: p.Kills, Deaths: p.Deaths})
+		res.Players = append(res.Players, PlayerResult{Seat: c.Seat, Kills: p.Kills, Deaths: p.Deaths, Left: !c.connected})
 	}
 	return res
 }
 
 // Run drives the room on clock until the match ends, ctx is cancelled or
-// every client has left. It catches up on missed ticks (up to 4 at once) so
+// every client has been gone for ReconnectGrace ticks. It catches up on missed ticks (up to 4 at once) so
 // the simulation tracks wall time at exactly 60 Hz.
 func (r *Room) Run(ctx context.Context, clock ports.Clock) Result {
 	t := clock.NewTicker(TickDuration)
@@ -316,7 +387,14 @@ func (r *Room) Run(ctx context.Context, clock ports.Clock) Result {
 			if target > 4 && r.world.Tick < target-4 {
 				start = now.Add(-time.Duration(r.world.Tick) * TickDuration) // drop the backlog
 			}
-			if !r.anyConnected() {
+			if r.anyConnected() {
+				r.goneSince = 0
+				continue
+			}
+			if r.goneSince == 0 {
+				r.goneSince = max(r.world.Tick, 1)
+			}
+			if int(r.world.Tick-r.goneSince) >= r.cfg.ReconnectGrace {
 				r.Abandon()
 			}
 		}

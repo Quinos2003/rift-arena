@@ -2,7 +2,7 @@
 // produced by the Go codec (wire_golden.json) to keep both sides in step.
 import type { Arena } from "./sim";
 
-export const VERSION = 2;
+export const VERSION = 3;
 export const MSG_HELLO = 0x01;
 export const MSG_WELCOME = 0x02;
 export const MSG_INPUT = 0x03;
@@ -19,6 +19,7 @@ export const REJECT_AUTH = 2;
 export const REJECT_RATE_LIMITED = 3;
 export const REJECT_FULL = 4;
 export const REJECT_INTERNAL = 5;
+export const REJECT_LOCKED = 6;
 export const MAX_INPUTS_PER_PACKET = 32;
 
 export const FLAG_ALIVE = 1;
@@ -81,6 +82,8 @@ export interface Welcome {
   snapRate: number;
   arena: Arena;
   roster: RosterEntry[];
+  /** Seq to continue from: 1 for a new match, later when rejoining. */
+  nextSeq: number;
 }
 
 export interface Queue {
@@ -243,7 +246,7 @@ export function decodeWelcome(b: Uint8Array): Welcome {
   const roster: RosterEntry[] = [];
   const nr = r.uv();
   for (let i = 0; i < nr; i++) roster.push({ id: r.u16(), team: r.u8(), name: r.str(32) });
-  return { playerId, team, tick, tickRate, snapRate, arena, roster };
+  return { playerId, team, tick, tickRate, snapRate, arena, roster, nextSeq: r.u32() };
 }
 
 export function encodeInput(ackTick: number, inputs: Input[]): Uint8Array {
@@ -371,6 +374,8 @@ export function rejectMessage(r: Reject): string {
       return "Your saved account was not accepted. A new one will be created next time.";
     case REJECT_RATE_LIMITED:
       return `Too many new accounts from this network. Try again in ${Math.ceil(r.retryAfter / 60)} min.`;
+    case REJECT_LOCKED:
+      return `You left a match early. Matchmaking reopens in ${Math.max(1, Math.ceil(r.retryAfter / 60))} min.`;
     case REJECT_FULL:
       return "The server is full. Try again later.";
     default:

@@ -42,6 +42,8 @@ export class Predictor {
     this.team = w.team;
     this.arena = w.arena;
     this.serverTick = w.tick;
+    // Continue the seq the server expects (a rejoin resumes mid-stream).
+    this.seq = Math.max(0, w.nextSeq - 1);
   }
 
   get pendingCount(): number {

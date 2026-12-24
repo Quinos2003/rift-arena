@@ -84,7 +84,7 @@ Binary, little endian, varints where noted. First byte is the message type.
 | Type | Dir | Body |
 |---|---|---|
 | `0x01 Hello` | C to S | protocol version u8, name (len-prefixed UTF-8), account id, secret (both empty to register) |
-| `0x02 Welcome` | S to C | player id u16, team u8, current tick, tick rate, snapshot rate, map walls |
+| `0x02 Welcome` | S to C | player id u16, team u8, current tick, tick rate, snapshot rate, map walls, roster, next input seq u32 |
 | `0x03 Input` | C to S | ackTick u32, first seq u32, count u8, inputs |
 | `0x04 Snapshot` | S to C | tick u32, baseTick u32, lastInputSeq u32, match state, entity delta, events |
 | `0x05 Queue` | S to C | queue status (position, players waiting, search window) |
@@ -102,6 +102,12 @@ The first Hello carries no account. The server registers one and replies with an
 - Registration is limited per peer address (3 at once, then one per 20 minutes) and by a total account cap; limiter memory is bounded.
 - Failures reach the client as a bare `Reject` code (version, auth, rate limited, full, internal) with an optional retry-after; the client maps codes to fixed text. Internal error text and secrets are never sent or logged.
 - Account updates are optimistic: every row carries a version, `Update` only succeeds against the version that was read, and callers re-read and retry on conflict.
+
+### Reconnects and dodging
+
+- A player whose connection drops keeps their seat. Sending Hello again with the same account while the match runs routes the new connection into the seat: the room resends Welcome with `NextSeq` (the input seq to continue from), resets the snapshot ack so the next snapshot is full, and the client resumes prediction from there. The browser client retries automatically up to five times.
+- A match only ends early when nobody has been connected for the reconnect grace (20 s).
+- Leaving is a dodge. In a completed match a player who is gone at the end is rated as a loss even if their team won, gets `Dodges++` and a matchmaking lockout of 1, 2, 4, 8, then 15 minutes (`Reject` code 6 with retry-after). A match abandoned by everyone is not rated at all; each leaver only gets the dodge penalty. Server shutdown changes nothing.
 
 ### Transport
 
