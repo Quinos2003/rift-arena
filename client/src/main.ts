@@ -65,6 +65,9 @@ function loadAccount(): SavedAccount | undefined {
   }
 }
 let rejected = false;
+let matchEnded = false;
+let reconnects = 0;
+const MAX_RECONNECTS = 5;
 
 let ws: WebSocket | undefined;
 let pred: Predictor | undefined;
@@ -130,7 +133,16 @@ function connect() {
     clearInterval(pingTimer);
     playBtn.disabled = false;
     if (rejected) return; // the reject message is already on screen
-    if (pred && !panel.classList.contains("hidden")) return; // match-end screen is showing
+    if (pred && matchEnded) return; // match-end screen is showing
+    if (pred && reconnects < MAX_RECONNECTS) {
+      // Mid-match drop: the server keeps our seat for a grace period, and a
+      // Hello with the same account puts us back into it.
+      reconnects++;
+      setStatus(`Connection lost. Reconnecting (${reconnects}/${MAX_RECONNECTS})...`);
+      showPanel(true);
+      window.setTimeout(connect, 1000);
+      return;
+    }
     if (pred) {
       setStatus("Disconnected.");
       showPanel(true);
@@ -165,6 +177,8 @@ function onMessage(b: Uint8Array) {
     case MSG_WELCOME: {
       const w = decodeWelcome(b);
       pred = new Predictor(w);
+      matchEnded = false;
+      reconnects = 0;
       roster = new Map(w.roster.map((r) => [r.id, r]));
       tracers = [];
       feed = [];
@@ -178,6 +192,7 @@ function onMessage(b: Uint8Array) {
       rtt = performance.now() - decodeTimestamp(b);
       break;
     case MSG_MATCH_END: {
+      matchEnded = true;
       const m = decodeMatchEnd(b);
       const mine = pred?.team ?? 0;
       const result = m.winner === -1 ? "Draw" : m.winner === mine ? "Victory" : "Defeat";
@@ -192,7 +207,10 @@ function onMessage(b: Uint8Array) {
   }
 }
 
-playBtn.onclick = connect;
+playBtn.onclick = () => {
+  pred = undefined;
+  connect();
+};
 nameEl.addEventListener("keydown", (e) => e.key === "Enter" && connect());
 
 // --- view transform -------------------------------------------------------

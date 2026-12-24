@@ -50,6 +50,7 @@ describe("wire protocol against Go golden bytes", () => {
   it("decodes welcome and match end", () => {
     const w = decodeWelcome(hex(g.welcomeHex));
     expect(w.playerId).toBe(2);
+    expect(w.nextSeq).toBe(77);
     expect(w.arena.id).toBe("foundry");
     expect(w.arena.walls.length).toBeGreaterThan(0);
     expect(w.roster.map((r) => r.name)).toEqual(["a", "b"]);

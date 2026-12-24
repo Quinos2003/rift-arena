@@ -13,7 +13,7 @@ const arena: Arena = {
 };
 
 function welcome(): Welcome {
-  return { playerId: 1, team: 0, tick: 0, tickRate: 60, snapRate: 30, arena, roster: [] };
+  return { playerId: 1, team: 0, tick: 0, tickRate: 60, snapRate: 30, arena, roster: [], nextSeq: 1 };
 }
 
 // A tiny authoritative server for one player: applies each input exactly
@@ -78,6 +78,12 @@ describe("prediction and reconciliation", () => {
     }
     expect(p.pos).toEqual(srv.pos);
     expect(p.pendingCount).toBe(0);
+  });
+
+  it("resumes the server's seq after a rejoin", () => {
+    const p = new Predictor({ ...welcome(), nextSeq: 41 });
+    expect(p.step(0, 0).s).toBe(41);
+    expect(p.step(0, 0).s).toBe(42);
   });
 
   it("interpolates remote entities between snapshots", () => {
