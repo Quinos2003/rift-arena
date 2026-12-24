@@ -148,12 +148,15 @@ func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
 	h, err := wire.DecodeHello(b)
 	if err != nil || h.Version != wire.Version {
 		l.deps.Log.Warn("bad hello", "conn", c.ID(), "err", err, "version", h.Version)
+		_ = c.Send(wire.EncodeReject(wire.Reject{Code: wire.RejectVersion}))
 		_ = c.Close()
 		return
 	}
 	acct, err := l.identify(ctx, c, h)
 	if err != nil {
-		l.deps.Log.Warn("auth failed", "conn", c.ID(), "err", err)
+		// Never log the Hello itself: it carries the secret.
+		l.deps.Log.Warn("identify failed", "conn", c.ID(), "account", h.AccountID, "err", err)
+		_ = c.Send(wire.EncodeReject(rejectCode(err)))
 		_ = c.Close()
 		return
 	}
@@ -174,7 +177,7 @@ func (l *Lobby) identify(ctx context.Context, c ports.Conn, h wire.Hello) (domai
 		err    error
 	)
 	if h.AccountID == "" {
-		acct, secret, err = l.accounts.Register(ctx, name)
+		acct, secret, err = l.accounts.Register(ctx, name, peerIP(c))
 	} else {
 		acct, err = l.accounts.Authenticate(ctx, h.AccountID, h.Secret)
 		if err == nil && acct.Name != name {
@@ -190,6 +193,28 @@ func (l *Lobby) identify(ctx context.Context, c ports.Conn, h wire.Hello) (domai
 		RD: uint16(math.Round(acct.Rating.RD)), Games: uint32(acct.Games),
 	}))
 	return acct, nil
+}
+
+func peerIP(c ports.Conn) string {
+	if a, ok := c.(ports.PeerAddressed); ok {
+		return a.RemoteAddr()
+	}
+	return "unknown"
+}
+
+// rejectCode maps an internal error to the fixed code the client sees.
+func rejectCode(err error) wire.Reject {
+	var rl accounts.ErrRateLimited
+	switch {
+	case errors.Is(err, accounts.ErrBadCredentials):
+		return wire.Reject{Code: wire.RejectAuth}
+	case errors.As(err, &rl):
+		return wire.Reject{Code: wire.RejectRateLimited, RetryAfter: uint32(math.Ceil(rl.RetryAfter.Seconds()))}
+	case errors.Is(err, accounts.ErrFull):
+		return wire.Reject{Code: wire.RejectFull}
+	default:
+		return wire.Reject{Code: wire.RejectInternal}
+	}
 }
 
 // prune drops queued players whose connection closed and answers pings.
