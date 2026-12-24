@@ -47,12 +47,6 @@ type Entropy interface {
 	Read(p []byte) (int, error)
 }
 
-// RatingStore persists Glicko-2 ratings keyed by player token.
-type RatingStore interface {
-	Get(ctx context.Context, token string) (domain.Rating, bool, error)
-	Put(ctx context.Context, token string, r domain.Rating) error
-}
-
 // ReplayStore persists replays.
 type ReplayStore interface {
 	Save(ctx context.Context, r *domain.Replay) (string, error)
