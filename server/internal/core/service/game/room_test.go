@@ -225,8 +225,8 @@ func TestRunAbandonsWhenEveryoneLeaves(t *testing.T) {
 	if !res.EndedEarly || res.Replay == nil || res.Replay.FinalTick < 3 {
 		t.Fatalf("result %+v", res)
 	}
-	if probe.ticks != int(res.Replay.FinalTick) || probe.sends == 0 || probe.bytes == 0 {
-		t.Fatalf("probe saw %d ticks for %d, %d sends", probe.ticks, res.Replay.FinalTick, probe.sends)
+	if probe.ticks != int(res.Replay.FinalTick) {
+		t.Fatalf("probe saw %d ticks for %d", probe.ticks, res.Replay.FinalTick)
 	}
 }
 
@@ -388,5 +388,25 @@ func TestWelcomeRepeatsUntilClientSpeaks(t *testing.T) {
 	}
 	if n := count(); n != 0 {
 		t.Fatalf("welcome repeated after the client spoke: %d", n)
+	}
+}
+
+func TestProbeCountsSnapshotBytes(t *testing.T) {
+	r, a, b := newTestRoom(t)
+	probe := &countProbe{}
+	r.SetProbe(probe)
+	a.take()
+	b.take()
+	for i := 0; i < 4; i++ {
+		r.Tick()
+	}
+	want := 0
+	for _, m := range append(a.take(), b.take()...) {
+		if wire.Type(m) == wire.MsgSnapshot {
+			want += len(m)
+		}
+	}
+	if probe.sends != 4 || probe.bytes != want {
+		t.Fatalf("probe %d sends %d bytes, want 4 sends %d bytes", probe.sends, probe.bytes, want)
 	}
 }
