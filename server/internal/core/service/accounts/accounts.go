@@ -11,7 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
+	"sync"
+	"time"
 
 	"github.com/Quinos2003/rift-arena/server/internal/core/domain"
 	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
@@ -26,16 +29,87 @@ var (
 	secretRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// Service manages accounts.
-type Service struct {
-	store ports.AccountStore
-	rand  ports.Entropy
-	clock ports.Clock
+// ErrRateLimited means the address registered too many accounts recently.
+type ErrRateLimited struct{ RetryAfter time.Duration }
+
+func (e ErrRateLimited) Error() string { return "accounts: registration rate limited" }
+
+// ErrFull means the account cap is reached.
+var ErrFull = errors.New("accounts: account limit reached")
+
+// Limits bounds account creation.
+type Limits struct {
+	MaxAccounts    int           // total accounts the store may hold
+	RegisterBurst  float64       // registrations an address may make at once
+	RegisterRefill time.Duration // time to earn one more registration
+	MaxTrackedIPs  int           // limiter memory bound
 }
 
-// New creates the service.
+// DefaultLimits allows 3 quick registrations per address, then one every
+// 20 minutes, and 100k accounts in total.
+func DefaultLimits() Limits {
+	return Limits{MaxAccounts: 100_000, RegisterBurst: 3, RegisterRefill: 20 * time.Minute, MaxTrackedIPs: 50_000}
+}
+
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// Service manages accounts. It is safe for concurrent use.
+type Service struct {
+	store  ports.AccountStore
+	rand   ports.Entropy
+	clock  ports.Clock
+	limits Limits
+
+	mu      sync.Mutex
+	buckets map[string]*bucket
+}
+
+// New creates the service with DefaultLimits.
 func New(store ports.AccountStore, rand ports.Entropy, clock ports.Clock) *Service {
-	return &Service{store: store, rand: rand, clock: clock}
+	return &Service{store: store, rand: rand, clock: clock, limits: DefaultLimits(), buckets: map[string]*bucket{}}
+}
+
+// SetLimits replaces the limits (call before use).
+func (s *Service) SetLimits(l Limits) { s.limits = l }
+
+// allow spends one registration token for ip.
+func (s *Service) allow(ip string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.clock.Now()
+	perSec := 1 / s.limits.RegisterRefill.Seconds()
+	b, ok := s.buckets[ip]
+	if !ok {
+		if len(s.buckets) >= s.limits.MaxTrackedIPs {
+			s.evictFull(now, perSec)
+		}
+		if len(s.buckets) >= s.limits.MaxTrackedIPs {
+			return ErrRateLimited{RetryAfter: s.limits.RegisterRefill}
+		}
+		b = &bucket{tokens: s.limits.RegisterBurst, last: now}
+		s.buckets[ip] = b
+	}
+	b.tokens = math.Min(s.limits.RegisterBurst, b.tokens+now.Sub(b.last).Seconds()*perSec)
+	b.last = now
+	if b.tokens < 1 {
+		wait := time.Duration((1 - b.tokens) / perSec * float64(time.Second))
+		return ErrRateLimited{RetryAfter: wait}
+	}
+	b.tokens--
+	return nil
+}
+
+// evictFull forgets addresses whose bucket has refilled; they would get a
+// full bucket again anyway.
+func (s *Service) evictFull(now time.Time, perSec float64) {
+	for ip, b := range s.buckets {
+		if b.tokens+now.Sub(b.last).Seconds()*perSec >= s.limits.RegisterBurst {
+			delete(s.buckets, ip)
+		}
+	}
 }
 
 func (s *Service) randomHex(n int) (string, error) {
@@ -49,9 +123,19 @@ func (s *Service) randomHex(n int) (string, error) {
 // HashSecret is the stored form of a secret.
 func HashSecret(secret string) [32]byte { return sha256.Sum256([]byte(secret)) }
 
-// Register creates an account and returns it with the plaintext secret,
-// which is shown to the client exactly once.
-func (s *Service) Register(ctx context.Context, name string) (domain.Account, string, error) {
+// Register creates an account for a client at ip and returns it with the
+// plaintext secret, which is shown to the client exactly once.
+func (s *Service) Register(ctx context.Context, name, ip string) (domain.Account, string, error) {
+	if err := s.allow(ip); err != nil {
+		return domain.Account{}, "", err
+	}
+	n, err := s.store.Count(ctx)
+	if err != nil {
+		return domain.Account{}, "", err
+	}
+	if n >= s.limits.MaxAccounts {
+		return domain.Account{}, "", ErrFull
+	}
 	id, err := s.randomHex(9)
 	if err != nil {
 		return domain.Account{}, "", err
