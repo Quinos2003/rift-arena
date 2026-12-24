@@ -83,15 +83,20 @@ Binary, little endian, varints where noted. First byte is the message type.
 
 | Type | Dir | Body |
 |---|---|---|
-| `0x01 Hello` | C to S | protocol version u8, name (len-prefixed UTF-8), player token |
+| `0x01 Hello` | C to S | protocol version u8, name (len-prefixed UTF-8), account id, secret (both empty to register) |
 | `0x02 Welcome` | S to C | player id u16, team u8, current tick, tick rate, snapshot rate, map walls |
 | `0x03 Input` | C to S | ackTick u32, first seq u32, count u8, inputs |
 | `0x04 Snapshot` | S to C | tick u32, baseTick u32, lastInputSeq u32, match state, entity delta, events |
 | `0x05 Queue` | S to C | queue status (position, players waiting, search window) |
 | `0x06 MatchEnd` | S to C | winner, scores, rating changes |
 | `0x07 Ping` / `0x08 Pong` | both | client timestamp, for RTT |
+| `0x09 Account` | S to C | account id, secret (only on registration), rating, RD, games |
 
 Version mismatch closes the connection.
+
+### Accounts
+
+The first Hello carries no account. The server registers one and replies with an `Account` message holding the account id and a random 256-bit secret, which the client stores (per `?profile=`). The server keeps only `sha256(secret)` and compares in constant time; an unknown id costs the same work as a wrong secret and returns the same error. Later Hellos send the id and secret.
 
 ### Transport
 
@@ -196,8 +201,9 @@ cd client && npm install && npm run build
 
 # run the server, serving the built client; 1v1 allowed and no fill wait for local play
 cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1 -fill-wait 0
-# open http://localhost:8080 in two separate browser windows (side by side:
-# a background tab pauses requestAnimationFrame and stops sending input)
+# open http://localhost:8080 and http://localhost:8080/?profile=2 in two separate
+# windows side by side (a background tab pauses requestAnimationFrame and stops
+# sending input; the profile parameter keeps the two accounts apart)
 ```
 
 The server binds to `127.0.0.1:8080` by default; pass `-addr :8080` to accept connections from other machines.
