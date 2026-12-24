@@ -8,7 +8,7 @@ import (
 )
 
 // Version is bumped on any incompatible change to the wire format.
-const Version = 2
+const Version = 3
 
 // Message types (first byte of every message).
 const (
@@ -32,6 +32,7 @@ const (
 	RejectRateLimited uint8 = 3 // too many registrations from this address
 	RejectFull        uint8 = 4 // account or connection capacity reached
 	RejectInternal    uint8 = 5 // server-side failure
+	RejectLocked      uint8 = 6 // matchmaking lockout after leaving matches early
 )
 
 // MaxInputsPerPacket bounds the redundant input window a client may send.
@@ -148,6 +149,9 @@ type Welcome struct {
 	SnapRate uint8
 	Arena    *domain.Arena
 	Roster   []domain.RosterEntry
+	// NextSeq is the input seq the client must continue from. It is 1 for
+	// a new match and lastQueued+1 when rejoining a running one.
+	NextSeq uint32
 }
 
 func EncodeWelcome(m Welcome) []byte {
@@ -175,6 +179,7 @@ func EncodeWelcome(m Welcome) []byte {
 		w.U8(e.Team)
 		w.Str(e.Name)
 	}
+	w.U32(m.NextSeq)
 	return w.B
 }
 
@@ -194,6 +199,7 @@ func DecodeWelcome(b []byte) (Welcome, error) {
 	for i := uint64(0); i < n && r.Err == nil; i++ {
 		m.Roster = append(m.Roster, domain.RosterEntry{ID: r.U16(), Team: r.U8(), Name: r.Str(32)})
 	}
+	m.NextSeq = r.U32()
 	return m, r.Err
 }
 

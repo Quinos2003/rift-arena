@@ -66,7 +66,7 @@ func buildWireGolden() wireGolden {
 	acc := Account{AccountID: "a_0123456789abcdef01", Secret: "ab12", Rating: 1523, RD: 201, Games: 4}
 	me := MatchEnd{Winner: 1, Score: [2]uint16{12, 50}, RatingBefore: 1500, RatingAfter: 1471, RD: 290}
 	welcome := Welcome{PlayerID: 2, Team: 1, Tick: 0, TickRate: 60, SnapRate: 30, Arena: domain.DefaultArena(),
-		Roster: []domain.RosterEntry{{ID: 1, Team: 0, Name: "a"}, {ID: 2, Team: 1, Name: "b"}}}
+		Roster: []domain.RosterEntry{{ID: 1, Team: 0, Name: "a"}, {ID: 2, Team: 1, Name: "b"}}, NextSeq: 77}
 	return wireGolden{
 		Base: base, FullHex: hex.EncodeToString(EncodeSnapshot(SnapshotMsg{Snap: base}, nil)),
 		Cur: cur, DeltaHex: hex.EncodeToString(EncodeSnapshot(SnapshotMsg{LastInputSeq: 8, Snap: cur, Events: events}, base)),

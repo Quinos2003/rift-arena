@@ -140,7 +140,7 @@ func TestInputRoundTrip(t *testing.T) {
 
 func TestWelcomeRoundTrip(t *testing.T) {
 	m := Welcome{PlayerID: 3, Team: 1, Tick: 9, TickRate: 60, SnapRate: 30, Arena: domain.DefaultArena(),
-		Roster: []domain.RosterEntry{{ID: 1, Team: 0, Name: "nova"}, {ID: 3, Team: 1, Name: "ember"}}}
+		Roster: []domain.RosterEntry{{ID: 1, Team: 0, Name: "nova"}, {ID: 3, Team: 1, Name: "ember"}}, NextSeq: 41}
 	got, err := DecodeWelcome(EncodeWelcome(m))
 	if err != nil {
 		t.Fatal(err)
