@@ -42,6 +42,7 @@ type Player struct {
 	Kills     uint16
 	Deaths    uint16
 	LastSeq   uint32
+	Weapon    uint8
 }
 
 // Event kinds.
@@ -147,8 +148,12 @@ func (w *World) apply(p *Player, in Input) {
 		return
 	}
 	p.Pos = w.Arena.Move(p.Pos, in.Buttons)
+	if wp, ok := selectedWeapon(in.Buttons); ok && wp != p.Weapon {
+		p.Weapon = wp
+		p.NextFire = max(p.NextFire, w.Tick+SwitchDelay)
+	}
 	if in.Buttons&BtnFire != 0 && w.Tick >= p.NextFire {
-		p.NextFire = w.Tick + FireCooldown
+		p.NextFire = w.Tick + Weapons[p.Weapon].Cooldown
 		w.fire(p, in)
 	}
 }
@@ -168,23 +173,30 @@ func (w *World) fire(shooter *Player, in Input) {
 	for i, p := range w.Players {
 		skip[i] = p == shooter || p.Team == shooter.Team || !alive[i] || !p.Alive
 	}
-	res := TraceShot(w.Arena, shooter.Pos, in.Aim, pos, skip)
-	ev := Event{Kind: EvShot, A: shooter.ID, From: shooter.Pos, To: res.End}
-	if res.Victim >= 0 {
+	wp := Weapons[shooter.Weapon]
+	first := int(in.Aim) - (wp.Pellets-1)*int(wp.Spread)/2
+	for k := 0; k < wp.Pellets; k++ {
+		aim := uint16(first + k*int(wp.Spread)) // wraps around the circle
+		res := TraceShotRange(w.Arena, shooter.Pos, aim, wp.Range, pos, skip)
+		ev := Event{Kind: EvShot, A: shooter.ID, From: shooter.Pos, To: res.End}
+		if res.Victim < 0 {
+			w.Events = append(w.Events, ev)
+			continue
+		}
 		v := w.Players[res.Victim]
 		ev.B = v.ID
-		v.HP -= ShotDamage
+		w.Events = append(w.Events, ev)
+		v.HP -= wp.Damage
 		if v.HP <= 0 {
 			v.HP, v.Alive = 0, false
 			v.RespawnAt = w.Tick + RespawnTicks
 			v.Deaths++
 			shooter.Kills++
 			w.Score[shooter.Team]++
-			w.Events = append(w.Events, ev, Event{Kind: EvKill, A: shooter.ID, B: v.ID})
-			return
+			w.Events = append(w.Events, Event{Kind: EvKill, A: shooter.ID, B: v.ID})
+			skip[res.Victim] = true // later pellets pass through the body
 		}
 	}
-	w.Events = append(w.Events, ev)
 }
 
 func (w *World) checkEnd() {
@@ -233,7 +245,7 @@ func (w *World) Hash() uint64 {
 		}
 		put(alive<<63 | uint64(p.RespawnAt)<<16 | uint64(p.Kills))
 		put(uint64(p.NextFire)<<32 | uint64(p.Deaths)<<16)
-		put(uint64(p.LastSeq))
+		put(uint64(p.LastSeq) | uint64(p.Weapon)<<32)
 	}
 	return h.Sum64()
 }

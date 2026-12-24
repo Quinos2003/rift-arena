@@ -2,7 +2,7 @@ package domain
 
 // ReplayVersion changes whenever simulation rules change in a way that makes
 // old input logs replay differently.
-const ReplayVersion = 1
+const ReplayVersion = 2
 
 // CheckpointEvery is the tick interval between recorded state hashes.
 const CheckpointEvery = 600

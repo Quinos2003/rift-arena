@@ -18,7 +18,7 @@ func randomInputs(rng *RNG, ids []uint16, seq map[uint16]uint32, tick uint32) []
 			seq[id]++
 			pi.Inputs = append(pi.Inputs, Input{
 				Seq:      seq[id],
-				Buttons:  uint8(rng.Intn(32)),
+				Buttons:  uint8(rng.Intn(128)), // includes weapon selection
 				Aim:      uint16(rng.Uint32()),
 				ViewTick: tick - uint32(rng.Intn(8)),
 				ViewFrac: uint8(rng.Intn(256)),
