@@ -55,6 +55,7 @@ func serve(args []string) error {
 	origins := fs.String("allow-origin", "localhost:5173", "comma-separated extra WebSocket origins (dev server)")
 	udpAddr := fs.String("udp-addr", "", "also serve the UDP transport on this address (for example 127.0.0.1:7777; on Fly.io fly-global-services:7777)")
 	maxConns := fs.Int64("max-conns", 1000, "maximum concurrent WebSocket connections")
+	debugAddr := fs.String("debug-addr", "", "serve /debug/metrics on this separate address instead of the main one (keeps it off the public listener)")
 	lat := fs.Duration("net-latency", 0, "simulated one-way latency per direction")
 	jit := fs.Duration("net-jitter", 0, "simulated jitter per direction")
 	loss := fs.Float64("net-loss", 0, "simulated packet loss per direction (0..1)")
@@ -119,17 +120,25 @@ func serve(args []string) error {
 	mux := http.NewServeMux()
 	mux.Handle("/ws", wsrv)
 	replayhttp.Register(mux, replayview.New(replayview.DefaultConfig(), store), log)
-	mux.HandleFunc("/debug/metrics", func(w http.ResponseWriter, _ *http.Request) {
+	metricsHandler := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rec.Snapshot())
-	})
+	}
+	var debug *http.Server
+	if *debugAddr == "" {
+		mux.HandleFunc("/debug/metrics", metricsHandler)
+	} else {
+		dm := http.NewServeMux()
+		dm.HandleFunc("/debug/metrics", metricsHandler)
+		debug = &http.Server{Addr: *debugAddr, Handler: dm, ReadHeaderTimeout: 5 * time.Second}
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	if *static != "" {
 		mux.Handle("/", http.FileServer(http.Dir(*static)))
 	}
 	hs := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 
-	errc := make(chan error, 2)
+	errc := make(chan error, 3)
 	go func() { errc <- lb.Run(ctx) }()
 	go func() {
 		log.Info("listening", "addr", *addr, "static", *static, "arena", *arena, "team", fmt.Sprintf("%d-%d", *minTeam, *maxTeam))
@@ -137,6 +146,14 @@ func serve(args []string) error {
 			errc <- err
 		}
 	}()
+	if debug != nil {
+		go func() {
+			log.Info("debug listener", "addr", *debugAddr)
+			if err := debug.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				errc <- err
+			}
+		}()
+	}
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
@@ -146,6 +163,9 @@ func serve(args []string) error {
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = hs.Shutdown(shutdown)
+	if debug != nil {
+		_ = debug.Shutdown(shutdown)
+	}
 	return nil
 }
 
