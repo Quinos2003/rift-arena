@@ -6,6 +6,7 @@ import {
   decodeTimestamp,
   decodeWelcome,
   encodeHello,
+  encodeSpectate,
   encodePing,
   EV_KILL,
   EV_SHOT,
@@ -16,6 +17,7 @@ import {
   MSG_REJECT,
   REJECT_AUTH,
   rejectMessage,
+  SPECTATOR_ID,
   MSG_PONG,
   MSG_QUEUE,
   MSG_SNAPSHOT,
@@ -49,6 +51,7 @@ const panel = document.getElementById("panel")!;
 const statusEl = document.getElementById("status")!;
 const nameEl = document.getElementById("name") as HTMLInputElement;
 const playBtn = document.getElementById("play") as HTMLButtonElement;
+const watchBtn = document.getElementById("watch") as HTMLButtonElement;
 
 nameEl.value = localStorage.getItem("rift.name") ?? "";
 // Accounts are kept per profile so two windows on one machine can be two
@@ -68,6 +71,9 @@ function loadAccount(): SavedAccount | undefined {
   }
 }
 let rejected = false;
+// Watching a live match: no inputs, only snapshot acks; the server shows
+// spectators the match a few seconds behind real time.
+let watching = false;
 let matchEnded = false;
 let reconnects = 0;
 const MAX_RECONNECTS = 5;
@@ -124,28 +130,36 @@ function showPanel(show: boolean) {
   panel.classList.toggle("hidden", !show);
 }
 
-function connect() {
+function connect(watch = false) {
+  watching = watch;
   const name = nameEl.value.trim() || "player";
   localStorage.setItem("rift.name", name);
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
   playBtn.disabled = true;
+  watchBtn.disabled = true;
   setStatus("Connecting...");
   rejected = false;
   const saved = loadAccount();
   ws.onopen = () => {
-    ws!.send(encodeHello(name, saved?.id ?? "", saved?.secret ?? ""));
-    setStatus("Searching for a match...");
+    if (watch) {
+      ws!.send(encodeSpectate(new URLSearchParams(location.search).get("match") ?? ""));
+      setStatus("Looking for a live match...");
+    } else {
+      ws!.send(encodeHello(name, saved?.id ?? "", saved?.secret ?? ""));
+      setStatus("Searching for a match...");
+    }
     pingTimer = window.setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send(encodePing(Math.floor(performance.now()))), 1000);
   };
   ws.onmessage = (ev) => onMessage(new Uint8Array(ev.data as ArrayBuffer));
   ws.onclose = () => {
     clearInterval(pingTimer);
     playBtn.disabled = false;
+    watchBtn.disabled = false;
     if (rejected) return; // the reject message is already on screen
     if (pred && matchEnded) return; // match-end screen is showing
-    if (pred && reconnects < MAX_RECONNECTS) {
+    if (pred && !watching && reconnects < MAX_RECONNECTS) {
       // Mid-match drop: the server keeps our seat for a grace period, and a
       // Hello with the same account puts us back into it.
       reconnects++;
@@ -187,6 +201,7 @@ function onMessage(b: Uint8Array) {
     }
     case MSG_WELCOME: {
       const w = decodeWelcome(b);
+      watching = w.playerId === SPECTATOR_ID;
       pred = new Predictor(w);
       matchEnded = false;
       reconnects = 0;
@@ -197,7 +212,10 @@ function onMessage(b: Uint8Array) {
       break;
     }
     case MSG_SNAPSHOT:
-      pred?.handleSnapshot(b, performance.now());
+      // A spectator only acks, so the server can send deltas.
+      if (pred?.handleSnapshot(b, performance.now()) && watching && ws?.readyState === WebSocket.OPEN) {
+        ws.send(pred.inputPacket());
+      }
       break;
     case MSG_PONG:
       rtt = performance.now() - decodeTimestamp(b);
@@ -205,6 +223,12 @@ function onMessage(b: Uint8Array) {
     case MSG_MATCH_END: {
       matchEnded = true;
       const m = decodeMatchEnd(b);
+      if (watching) {
+        const who = m.winner === -1 ? "Draw" : `${m.winner === 0 ? "Blue" : "Orange"} team wins`;
+        setStatus(`Match over. ${who} ${m.score[0]} : ${m.score[1]}`);
+        showPanel(true);
+        break;
+      }
       const mine = pred?.team ?? 0;
       const result = m.winner === -1 ? "Draw" : m.winner === mine ? "Victory" : "Defeat";
       const delta = m.ratingAfter - m.ratingBefore;
@@ -221,6 +245,10 @@ function onMessage(b: Uint8Array) {
 playBtn.onclick = () => {
   pred = undefined;
   connect();
+};
+watchBtn.onclick = () => {
+  pred = undefined;
+  connect(true);
 };
 nameEl.addEventListener("keydown", (e) => e.key === "Enter" && connect());
 
@@ -276,6 +304,7 @@ function frame(now: number) {
   if (pred && pred.latest) {
     pred.advance(dt);
     acc += dt;
+    if (watching) acc = 0; // spectators send no inputs
     while (acc >= STEP) {
       acc -= STEP;
       const m = mouseWorld();
@@ -419,6 +448,11 @@ function draw(now: number) {
     ctx.fillStyle = "#8b949e";
   }
   ctx.fillText(stats.join("   "), 12 * dpr, canvas.height - 10 * dpr);
+  if (watching) {
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#e6edf3";
+    ctx.fillText("SPECTATING (3 s behind live)", 12 * dpr, 24 * dpr);
+  }
   if (me && (me.flags & FLAG_ALIVE) === 0) {
     ctx.textAlign = "center";
     ctx.font = `bold ${22 * dpr}px system-ui`;

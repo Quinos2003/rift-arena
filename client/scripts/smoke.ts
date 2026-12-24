@@ -1,4 +1,4 @@
-import { decodeWelcome, decodeMatchEnd, encodeHello, msgType, MSG_WELCOME, MSG_SNAPSHOT, MSG_MATCH_END, MSG_QUEUE } from "../src/protocol";
+import { decodeWelcome, decodeMatchEnd, encodeHello, encodeSpectate, msgType, MSG_WELCOME, MSG_SNAPSHOT, MSG_MATCH_END, MSG_QUEUE } from "../src/protocol";
 import { Predictor } from "../src/predict";
 import { BTN_FIRE, BTN_DOWN, BTN_UP, aimFromAngle } from "../src/sim";
 
@@ -47,6 +47,31 @@ function bot(name: string, shoot: boolean): Promise<string> {
     }, SECONDS * 1000);
   });
 }
-const out = await Promise.all([bot("alpha", true), bot("bravo", false)]);
+// A spectator joins once the match is running and acks what it sees.
+function watcher(): Promise<string> {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      const ws = new WebSocket(URL);
+      ws.binaryType = "arraybuffer";
+      let p: Predictor | undefined;
+      let frames = 0;
+      ws.onopen = () => ws.send(encodeSpectate(""));
+      ws.onmessage = (ev) => {
+        const b = new Uint8Array(ev.data as ArrayBuffer);
+        const ty = msgType(b);
+        if (ty === MSG_WELCOME) p = new Predictor(decodeWelcome(b));
+        if (ty === MSG_SNAPSHOT && p?.handleSnapshot(b, performance.now())) {
+          frames++;
+          ws.send(p.inputPacket());
+        }
+      };
+      setTimeout(() => {
+        resolve(`watcher: self=${p?.self} frames=${frames} lastSnapB=${p?.lastSnapshotBytes} tick=${p?.latest?.tick}`);
+        ws.close();
+      }, (SECONDS - 3) * 1000);
+    }, 2000);
+  });
+}
+const out = await Promise.all([bot("alpha", true), bot("bravo", false), watcher()]);
 console.log(out.join("\n"));
 process.exit(0);
