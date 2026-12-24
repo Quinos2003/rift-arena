@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/sysclock"
 	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/lobby"
+	"github.com/Quinos2003/rift-arena/server/internal/core/service/metrics"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/replay"
 )
 
@@ -96,6 +98,7 @@ func serve(args []string) error {
 		log.Warn("network conditioner enabled", "latency", *lat, "jitter", *jit, "loss", *loss)
 	}
 
+	rec := &metrics.Recorder{}
 	cfg := lobby.DefaultConfig()
 	cfg.ArenaID = *arena
 	cfg.Matchmaking.MinTeam = *minTeam
@@ -108,10 +111,15 @@ func serve(args []string) error {
 		Replays:   store,
 		Clock:     sysclock.Clock{},
 		Log:       log,
+		Metrics:   rec,
 	})
 
 	mux := http.NewServeMux()
 	mux.Handle("/ws", wsrv)
+	mux.HandleFunc("/debug/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rec.Snapshot())
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	if *static != "" {
 		mux.Handle("/", http.FileServer(http.Dir(*static)))

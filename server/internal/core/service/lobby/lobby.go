@@ -19,6 +19,7 @@ import (
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/accounts"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/game"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/matchmaking"
+	"github.com/Quinos2003/rift-arena/server/internal/core/service/metrics"
 )
 
 // Config tunes the lobby.
@@ -49,6 +50,7 @@ type Deps struct {
 	Replays   ports.ReplayStore
 	Clock     ports.Clock
 	Log       *slog.Logger
+	Metrics   *metrics.Recorder // optional
 }
 
 // Lobby is the server's front door.
@@ -291,6 +293,10 @@ func (l *Lobby) start(ctx context.Context, p matchmaking.Plan) {
 	}
 	l.deps.Log.Info("match start", "match", id, "players", len(seats), "arena", l.cfg.ArenaID)
 	room := game.NewRoom(id, domain.ArenaByID(l.cfg.ArenaID), seats, seed, l.cfg.Game)
+	if l.deps.Metrics != nil {
+		room.SetProbe(l.deps.Metrics)
+		l.deps.Metrics.RoomStarted()
+	}
 	l.mu.Lock()
 	for _, s := range seats {
 		l.active[s.Token] = room
@@ -340,6 +346,9 @@ func lockout(dodges int) time.Duration {
 // only gets the dodge penalty. A server shutdown changes nothing.
 func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]domain.Rating, shutdown bool) {
 	defer l.clearActive(res)
+	if l.deps.Metrics != nil {
+		defer l.deps.Metrics.RoomEnded()
+	}
 	after := map[string]domain.Rating{}
 	rated := !shutdown && !res.EndedEarly
 	if rated {
