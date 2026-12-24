@@ -44,8 +44,8 @@ func newTestRoom(t *testing.T) (*Room, *fakeConn, *fakeConn) {
 	t.Helper()
 	a, b := newFakeConn(), newFakeConn()
 	r := NewRoom("m", domain.OpenArena(), []Seat{
-		{ID: 1, Team: 0, Name: "a", Conn: a},
-		{ID: 2, Team: 1, Name: "b", Conn: b},
+		{ID: 1, Team: 0, Name: "a", Token: "ta", Conn: a},
+		{ID: 2, Team: 1, Name: "b", Token: "tb", Conn: b},
 	}, 9, DefaultConfig())
 	return r, a, b
 }
@@ -195,6 +195,7 @@ func (m *manualClock) advance(d time.Duration) {
 
 func TestRunAbandonsWhenEveryoneLeaves(t *testing.T) {
 	r, a, b := newTestRoom(t)
+	r.cfg.ReconnectGrace = 0
 	clk := &manualClock{now: time.Unix(0, 0), c: make(chan time.Time), stop: make(chan struct{})}
 	done := make(chan Result, 1)
 	go func() { done <- r.Run(context.Background(), clk) }()
@@ -239,5 +240,106 @@ func TestDrainIsBoundedPerTick(t *testing.T) {
 	r.Tick()
 	if left := len(a.in); left != 20-DefaultConfig().MaxMsgsPerTick {
 		t.Fatalf("want %d messages left after one tick, got %d", 20-DefaultConfig().MaxMsgsPerTick, left)
+	}
+}
+
+func TestRejoinResumesSeatAndSeq(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	a.take()
+	a.in <- wire.EncodeInput(wire.InputMsg{AckTick: 0, Inputs: []domain.Input{{Seq: 1, Buttons: domain.BtnDown}, {Seq: 2, Buttons: domain.BtnDown}, {Seq: 3, Buttons: domain.BtnDown}}})
+	for i := 0; i < 4; i++ {
+		r.Tick()
+	}
+	a.in <- wire.EncodeInput(wire.InputMsg{AckTick: 4}) // the old socket had a delta baseline
+	r.Tick()
+	close(a.in) // the socket dies
+	r.Tick()
+	if r.anyConnectedSeat(1) {
+		t.Fatal("seat should be disconnected")
+	}
+	a2 := newFakeConn()
+	if !r.Rejoin("ta", a2) {
+		t.Fatal("rejoin refused")
+	}
+	r.Tick()
+	r.Tick()
+	msgs := a2.take()
+	w, err := wire.DecodeWelcome(msgs[0])
+	if err != nil || w.PlayerID != 1 || w.NextSeq != 4 || w.Tick == 0 {
+		t.Fatalf("rejoin welcome %+v %v", w, err)
+	}
+	var sawFull bool
+	for _, m := range msgs[1:] {
+		if wire.Type(m) == wire.MsgSnapshot && wire.SnapshotBaseTick(m) == 0 {
+			sawFull = true
+		}
+	}
+	if !sawFull {
+		t.Fatal("a rejoined client has no baseline and must get a full snapshot")
+	}
+	y := r.World().Player(1).Pos.Y
+	a2.in <- wire.EncodeInput(wire.InputMsg{Inputs: []domain.Input{{Seq: 4, Buttons: domain.BtnDown}}})
+	r.Tick()
+	if p := r.World().Player(1); p.LastSeq != 4 || p.Pos.Y != y+domain.MoveSpeed {
+		t.Fatalf("input after rejoin not applied: %+v", p)
+	}
+	if res := r.Result(); res.Players[0].Left || r.Stats(1).Rejoins != 1 {
+		t.Fatalf("result %+v stats %+v", res.Players[0], r.Stats(1))
+	}
+}
+
+func TestRejoinWithUnknownTokenIsClosed(t *testing.T) {
+	r, _, _ := newTestRoom(t)
+	stranger := newFakeConn()
+	closed := false
+	sc := &closeSpy{fakeConn: stranger, closed: &closed}
+	r.Rejoin("nobody", sc)
+	r.Tick()
+	if !closed {
+		t.Fatal("stranger's connection should be closed")
+	}
+}
+
+type closeSpy struct {
+	*fakeConn
+	closed *bool
+}
+
+func (c *closeSpy) Close() error { *c.closed = true; return nil }
+
+func TestLeaverIsMarkedInResult(t *testing.T) {
+	r, _, b := newTestRoom(t)
+	close(b.in)
+	r.Tick()
+	r.Abandon()
+	res := r.Result()
+	if res.Players[0].Left || !res.Players[1].Left {
+		t.Fatalf("left flags %+v", res.Players)
+	}
+}
+
+func TestRunWaitsReconnectGraceBeforeAbandoning(t *testing.T) {
+	r, a, b := newTestRoom(t)
+	r.cfg.ReconnectGrace = 30
+	clk := &manualClock{now: time.Unix(0, 0), c: make(chan time.Time), stop: make(chan struct{})}
+	done := make(chan Result, 1)
+	go func() { done <- r.Run(context.Background(), clk) }()
+	clk.advance(0)
+	close(a.in)
+	close(b.in)
+	for i := 0; i < 6; i++ { // 24 ticks: still inside the grace
+		clk.advance(4 * TickDuration)
+	}
+	select {
+	case <-done:
+		t.Fatal("abandoned before the reconnect grace elapsed")
+	default:
+	}
+	for i := 0; i < 10; i++ {
+		clk.advance(4 * TickDuration)
+	}
+	res := <-done
+	if !res.EndedEarly {
+		t.Fatalf("want abandon after grace, got %+v", res)
 	}
 }
