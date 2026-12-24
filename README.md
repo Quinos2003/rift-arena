@@ -188,7 +188,7 @@ Total for a small always-on deployment: roughly **₹1,200 to ₹2,000 per month
 
 ## Local development
 
-Requirements: Go 1.25+, Node 22+.
+Requirements: Go 1.25 or newer (matches the `go 1.25` directive in `server/go.mod`), Node 22 or newer.
 
 ```
 # build the client once
@@ -199,6 +199,8 @@ cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1 -fill-wait
 # open http://localhost:8080 in two separate browser windows (side by side:
 # a background tab pauses requestAnimationFrame and stops sending input)
 ```
+
+The server binds to `127.0.0.1:8080` by default; pass `-addr :8080` to accept connections from other machines.
 
 Useful flags: `-arena open` (wall-free map), `-net-latency 60ms -net-jitter 15ms -net-loss 0.03` (condition every connection), `-replays DIR`.
 
