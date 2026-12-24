@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  decodeAccount,
   decodeMatchEnd,
   decodeSnapshot,
   decodeWelcome,
@@ -42,7 +43,7 @@ describe("wire protocol against Go golden bytes", () => {
   it("encodes inputs and hello byte-identically", () => {
     const inputs: Input[] = g.input.Inputs;
     expect(toHex(encodeInput(g.input.AckTick, inputs))).toBe(g.inputHex);
-    expect(toHex(encodeHello(g.hello.Name, g.hello.Token))).toBe(g.helloHex);
+    expect(toHex(encodeHello(g.hello.Name, g.hello.AccountID, g.hello.Secret))).toBe(g.helloHex);
   });
 
   it("decodes welcome and match end", () => {
@@ -51,6 +52,13 @@ describe("wire protocol against Go golden bytes", () => {
     expect(w.arena.id).toBe("foundry");
     expect(w.arena.walls.length).toBeGreaterThan(0);
     expect(w.roster.map((r) => r.name)).toEqual(["a", "b"]);
+    expect(decodeAccount(hex(g.accountHex))).toEqual({
+      accountId: g.account.AccountID,
+      secret: g.account.Secret,
+      rating: g.account.Rating,
+      rd: g.account.RD,
+      games: g.account.Games,
+    });
     const m = decodeMatchEnd(hex(g.matchEndHex));
     expect(m).toEqual({
       winner: g.matchEnd.Winner,
