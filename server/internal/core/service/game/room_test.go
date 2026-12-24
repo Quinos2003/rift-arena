@@ -1,0 +1,210 @@
+package game
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Quinos2003/rift-arena/server/internal/core/domain"
+	"github.com/Quinos2003/rift-arena/server/internal/core/domain/wire"
+	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
+)
+
+// fakeConn is a minimal in-package Conn so core tests need no adapters.
+type fakeConn struct {
+	mu   sync.Mutex
+	in   chan []byte
+	sent [][]byte
+}
+
+func newFakeConn() *fakeConn { return &fakeConn{in: make(chan []byte, 256)} }
+
+func (f *fakeConn) ID() string          { return "fake" }
+func (f *fakeConn) Recv() <-chan []byte { return f.in }
+func (f *fakeConn) Close() error        { return nil }
+func (f *fakeConn) Send(b []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, b)
+	return nil
+}
+
+func (f *fakeConn) take() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.sent
+	f.sent = nil
+	return out
+}
+
+var _ ports.Conn = (*fakeConn)(nil)
+
+func newTestRoom(t *testing.T) (*Room, *fakeConn, *fakeConn) {
+	t.Helper()
+	a, b := newFakeConn(), newFakeConn()
+	r := NewRoom("m", domain.OpenArena(), []Seat{
+		{ID: 1, Team: 0, Name: "a", Conn: a},
+		{ID: 2, Team: 1, Name: "b", Conn: b},
+	}, 9, DefaultConfig())
+	return r, a, b
+}
+
+func TestWelcomeThenSnapshotsAt30Hz(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	msgs := a.take()
+	if len(msgs) != 1 || wire.Type(msgs[0]) != wire.MsgWelcome {
+		t.Fatalf("want one welcome, got %d msgs", len(msgs))
+	}
+	w, err := wire.DecodeWelcome(msgs[0])
+	if err != nil || w.PlayerID != 1 || len(w.Roster) != 2 || w.SnapRate != 30 {
+		t.Fatalf("welcome %+v %v", w, err)
+	}
+	for i := 0; i < 60; i++ {
+		r.Tick()
+	}
+	if got := len(a.take()); got != 30 {
+		t.Fatalf("want 30 snapshots per second, got %d", got)
+	}
+}
+
+func TestSnapshotsDeltaAgainstAckedTick(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	a.take()
+	r.Tick()
+	r.Tick()
+	first := a.take()[0]
+	if wire.SnapshotBaseTick(first) != 0 {
+		t.Fatal("first snapshot must be full")
+	}
+	a.in <- wire.EncodeInput(wire.InputMsg{AckTick: 2})
+	r.Tick()
+	r.Tick()
+	if got := wire.SnapshotBaseTick(a.take()[0]); got != 2 {
+		t.Fatalf("want delta against acked tick 2, got base %d", got)
+	}
+	// Acking a tick from the future is ignored.
+	a.in <- wire.EncodeInput(wire.InputMsg{AckTick: 999})
+	r.Tick()
+	r.Tick()
+	if got := wire.SnapshotBaseTick(a.take()[0]); got != 2 {
+		t.Fatalf("future ack must be ignored, base %d", got)
+	}
+	// Too old a base falls back to a full snapshot.
+	for i := 0; i < domain.HistoryTicks; i++ {
+		r.Tick()
+	}
+	msgs := a.take()
+	if got := wire.SnapshotBaseTick(msgs[len(msgs)-1]); got != 0 {
+		t.Fatalf("stale ack should give full snapshot, base %d", got)
+	}
+}
+
+func TestRedundantInputsAppliedExactlyOnce(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	start := r.World().Player(1).Pos
+	mk := func(from, to uint32) []byte {
+		var ins []domain.Input
+		for s := from; s <= to; s++ {
+			ins = append(ins, domain.Input{Seq: s, Buttons: domain.BtnDown})
+		}
+		return wire.EncodeInput(wire.InputMsg{Inputs: ins})
+	}
+	a.in <- mk(1, 3)
+	a.in <- mk(1, 5) // resend with overlap
+	a.in <- mk(4, 5)
+	for i := 0; i < 10; i++ {
+		r.Tick()
+	}
+	p := r.World().Player(1)
+	if p.LastSeq != 5 || p.Pos.Y != start.Y+5*domain.MoveSpeed {
+		t.Fatalf("want 5 steps applied once, lastSeq %d y %d", p.LastSeq, p.Pos.Y-start.Y)
+	}
+	if st := r.Stats(1); st.DupInputs != 5 || st.InputsApplied != 5 {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+func TestInputQueueIsCappedAndCatchesUp(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	var ins []domain.Input
+	for s := uint32(1); s <= 40; s++ {
+		ins = append(ins, domain.Input{Seq: s})
+		if len(ins) == wire.MaxInputsPerPacket {
+			a.in <- wire.EncodeInput(wire.InputMsg{Inputs: ins})
+			ins = nil
+		}
+	}
+	a.in <- wire.EncodeInput(wire.InputMsg{Inputs: ins})
+	r.Tick()
+	if st := r.Stats(1); st.DroppedInputs != 8 {
+		t.Fatalf("want 8 dropped over cap, got %+v", st)
+	}
+	// 31 left after the first tick; catch-up drains 2 per tick above CatchUpAt.
+	ticks := 1
+	for r.World().Player(1).LastSeq < 32 {
+		r.Tick()
+		ticks++
+	}
+	if ticks >= 32 {
+		t.Fatalf("catch-up should drain faster than one per tick, took %d", ticks)
+	}
+}
+
+func TestPingIsAnswered(t *testing.T) {
+	r, a, _ := newTestRoom(t)
+	a.take()
+	a.in <- wire.EncodePing(1234)
+	r.Tick()
+	for _, m := range a.take() {
+		if wire.Type(m) == wire.MsgPong {
+			if ts, _ := wire.DecodeTimestamp(m); ts == 1234 {
+				return
+			}
+		}
+	}
+	t.Fatal("no pong")
+}
+
+type manualClock struct {
+	mu   sync.Mutex
+	now  time.Time
+	c    chan time.Time
+	stop chan struct{}
+	once sync.Once
+}
+
+func (m *manualClock) Now() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.now
+}
+func (m *manualClock) NewTicker(time.Duration) ports.Ticker { return m }
+func (m *manualClock) C() <-chan time.Time                  { return m.c }
+func (m *manualClock) Stop()                                { m.once.Do(func() { close(m.stop) }) }
+func (m *manualClock) advance(d time.Duration) {
+	m.mu.Lock()
+	m.now = m.now.Add(d)
+	now := m.now
+	m.mu.Unlock()
+	select {
+	case m.c <- now: // Run consumed the tick
+	case <-m.stop: // Run already returned
+	}
+}
+
+func TestRunAbandonsWhenEveryoneLeaves(t *testing.T) {
+	r, a, b := newTestRoom(t)
+	clk := &manualClock{now: time.Unix(0, 0), c: make(chan time.Time), stop: make(chan struct{})}
+	done := make(chan Result, 1)
+	go func() { done <- r.Run(context.Background(), clk) }()
+	clk.advance(0) // Run has read its start time once this tick is consumed
+	clk.advance(TickDuration * 3)
+	close(a.in)
+	close(b.in)
+	clk.advance(TickDuration)
+	res := <-done
+	if !res.EndedEarly || res.Replay == nil || res.Replay.FinalTick < 3 {
+		t.Fatalf("result %+v", res)
+	}
+}

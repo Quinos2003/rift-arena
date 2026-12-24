@@ -53,3 +53,12 @@ func DefaultArena() *Arena {
 	}
 	return a
 }
+
+// OpenArena is a wall-free practice map, also used by tests. Team A spawns
+// on the left, team B 600 px to the right on the same line.
+func OpenArena() *Arena {
+	return &Arena{
+		ID: "open", Width: px(2000), Height: px(1200),
+		Spawns: [2][]Vec{{{X: px(100), Y: px(600)}}, {{X: px(700), Y: px(600)}}},
+	}
+}
