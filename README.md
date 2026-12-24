@@ -120,6 +120,13 @@ The first Hello carries no account. The server registers one and replies with an
 - Spectators get the same delta snapshots and events as players and ack them through `Input` messages; the inputs in those messages are ignored, so a watcher cannot steer anyone. An ack for a tick that was not sent yet is ignored.
 - At most 8 spectators per room (`Reject` code 4 beyond that). At match end the pending frames are flushed, then `MatchEnd` (no rating fields) and close. In the browser client, press Watch (or open `?match=ID`).
 
+### Replay viewer
+
+- Every finished match is stored as its input log (see Replays). The browser viewer does not simulate: `GET /api/replays/{id}` re-runs the log on the server and returns a replay stream, `RIFTRPL1`, then the spectator Welcome (arena, roster), then one snapshot message per 2 ticks with the events since the previous frame, each a delta against the frame before. The client decodes it with the live snapshot decoder, so the viewer shares the netcode path and the cross-language golden test covers it.
+- `GET /api/replays` lists the 20 newest matches this build can replay (older `ReplayVersion` logs are skipped).
+- Rendering is bounded: 2 concurrent renders (503 with `Retry-After` beyond that), 8 rendered streams cached, ids validated before the store is touched, fixed error text. A 26 s 1v1 match is 19 KB, 6 KB gzipped.
+- Controls: space play/pause, arrows seek 5 s, `-`/`+` speed (0.25x to 4x), click the bar to seek, Esc to leave. `?replay=ID` opens one directly.
+
 ### Transport
 
 `ports.Transport` / `ports.Conn` is a message-oriented interface (`Send([]byte)`, `Recv() <-chan []byte`, `Close()`). The protocol assumes an **unreliable, unordered** channel (sequence numbers, acks, redundant inputs, full snapshot fallback), so it works unchanged over:
