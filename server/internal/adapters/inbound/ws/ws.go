@@ -5,10 +5,12 @@ package ws
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -24,9 +26,17 @@ const (
 // Server is an http.Handler that upgrades requests and hands the resulting
 // connections to Accept.
 type Server struct {
+	// MaxConns caps concurrently open sockets; extra upgrades get 503.
+	MaxConns int64
+	// MsgRate and MsgBurst bound inbound messages per connection (token
+	// bucket); a client that exceeds them is disconnected.
+	MsgRate  float64
+	MsgBurst float64
+
 	conns   chan ports.Conn
 	opts    *websocket.AcceptOptions
 	n       atomic.Int64
+	open    atomic.Int64
 	log     *slog.Logger
 	baseCtx context.Context
 }
@@ -37,10 +47,13 @@ var _ ports.Transport = (*Server)(nil)
 // hosts (for a dev server on another port); same-origin is always allowed.
 func NewServer(ctx context.Context, log *slog.Logger, originPatterns []string) *Server {
 	return &Server{
-		conns:   make(chan ports.Conn, 64),
-		opts:    &websocket.AcceptOptions{OriginPatterns: originPatterns},
-		log:     log,
-		baseCtx: ctx,
+		MaxConns: 1000,
+		MsgRate:  240, // 4 per tick: inputs at 60 Hz plus pings, with slack
+		MsgBurst: 120,
+		conns:    make(chan ports.Conn, 64),
+		opts:     &websocket.AcceptOptions{OriginPatterns: originPatterns},
+		log:      log,
+		baseCtx:  ctx,
 	}
 }
 
@@ -54,18 +67,30 @@ func (s *Server) Accept(ctx context.Context) (ports.Conn, error) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.open.Add(1) > s.MaxConns {
+		s.open.Add(-1)
+		http.Error(w, "server full", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.open.Add(-1)
 	wc, err := websocket.Accept(w, r, s.opts)
 	if err != nil {
 		s.log.Warn("ws accept", "err", err)
 		return
 	}
 	wc.SetReadLimit(readLimit)
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
 	ctx, cancel := context.WithCancel(s.baseCtx)
 	c := &conn{
 		id:     "ws" + strconv.FormatInt(s.n.Add(1), 10),
 		wc:     wc,
 		out:    make(chan []byte, sendQueue),
 		in:     make(chan []byte, recvQueue),
+		remote: host,
+		bucket: tokenBucket{rate: s.MsgRate, burst: s.MsgBurst, tokens: s.MsgBurst, last: time.Now()},
 		ctx:    ctx,
 		cancel: cancel,
 	}
@@ -82,6 +107,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type conn struct {
 	id     string
+	remote string
+	bucket tokenBucket
 	wc     *websocket.Conn
 	out    chan []byte
 	in     chan []byte
@@ -90,7 +117,10 @@ type conn struct {
 	once   sync.Once
 }
 
-func (c *conn) ID() string          { return c.id }
+func (c *conn) ID() string { return c.id }
+
+// RemoteAddr is the peer IP, used for per-address limits.
+func (c *conn) RemoteAddr() string  { return c.remote }
 func (c *conn) Recv() <-chan []byte { return c.in }
 
 // Send never blocks: if the socket is backed up the message is dropped,
@@ -125,6 +155,10 @@ func (c *conn) readLoop() {
 		if typ != websocket.MessageBinary {
 			continue
 		}
+		if !c.bucket.take(time.Now()) {
+			_ = c.wc.Close(websocket.StatusPolicyViolation, "rate limit")
+			return
+		}
 		select {
 		case c.in <- b:
 		case <-c.ctx.Done():
@@ -145,4 +179,24 @@ func (c *conn) writeLoop() {
 			}
 		}
 	}
+}
+
+// tokenBucket is a per-connection message limiter, touched only by the
+// connection's read loop.
+type tokenBucket struct {
+	rate, burst, tokens float64
+	last                time.Time
+}
+
+func (b *tokenBucket) take(now time.Time) bool {
+	b.tokens += now.Sub(b.last).Seconds() * b.rate
+	if b.tokens > b.burst {
+		b.tokens = b.burst
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }

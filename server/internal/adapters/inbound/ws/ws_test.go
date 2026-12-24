@@ -50,3 +50,58 @@ func TestWebSocketRoundTrip(t *testing.T) {
 		t.Fatal("recv did not close")
 	}
 }
+
+func TestMaxConnsRejectsExtraUpgrades(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	srv := NewServer(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	srv.MaxConns = 1
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	url := "ws" + strings.TrimPrefix(hs.URL, "http")
+	c1, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.CloseNow()
+	if _, err := srv.Accept(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, resp, err := websocket.Dial(ctx, url, nil)
+	if err == nil || resp == nil || resp.StatusCode != 503 {
+		t.Fatalf("second conn should get 503, err %v", err)
+	}
+}
+
+func TestFloodingClientIsDisconnected(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	srv := NewServer(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	srv.MsgRate, srv.MsgBurst = 10, 5
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	cli, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(hs.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.CloseNow()
+	sc, err := srv.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := sc.(interface{ RemoteAddr() string }); !ok || a.RemoteAddr() != "127.0.0.1" {
+		t.Fatalf("remote addr not exposed")
+	}
+	for i := 0; i < 50; i++ {
+		if err := cli.Write(ctx, websocket.MessageBinary, []byte{1}); err != nil {
+			break
+		}
+	}
+	got := 0
+	for range sc.Recv() {
+		got++
+	}
+	if got > 6 {
+		t.Fatalf("limiter let %d messages through with burst 5", got)
+	}
+}
