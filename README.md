@@ -229,10 +229,18 @@ At 4.4 KB/s per player an 8v8 match sends about 0.25 GB per hour, under the 0.35
 
 ## Hosting (Fly.io, Mumbai `bom`)
 
-- One Fly app runs `riftd`. HTTP and WebSocket on 443 via the Fly proxy.
-- UDP for the native/UDP transport: a dedicated IPv4 address, the service declared with `protocol = "udp"` in `fly.toml`, and the server binding `fly-global-services:<port>` so replies leave from the shared address.
-- WebTransport needs QUIC on UDP 443 with our own TLS certificate, because the Fly proxy does not terminate QUIC. It is handled in-process on the same UDP service.
-- Rooms are in-memory and pinned to one machine. Matchmaking runs on that machine at first; a shared rating store (Postgres or SQLite with LiteFS) comes in when there is more than one machine.
+Config only: `Dockerfile` and `fly.toml` are in the repo, nothing deploys automatically.
+
+- **Image.** A multi-stage `Dockerfile` runs the client tests and build, builds a static `riftd`, and ships both on distroless (about 20 MB). The default target runs as a non-root user. `docker build -t rift-arena . && docker run --rm -p 127.0.0.1:8080:8080 rift-arena` serves the game on localhost. Inside the container riftd listens on all interfaces (it defaults to 127.0.0.1 elsewhere); metrics stay on 9091, which is not published.
+- **One machine.** Rooms are in memory, so `fly.toml` runs one always-on machine (`auto_stop_machines = "off"`, `fly scale count 1`). Accounts persist in Postgres when the `RIFT_PG_DSN` secret is set; replays go to the `rift_data` volume at `/data`.
+- **HTTP.** WebSocket, the static client and the replay API go through the Fly proxy on 443, with a `/healthz` check.
+- **UDP.** Fly needs three things for game datagrams:
+  - a dedicated IPv4 (`fly ips allocate-v4`, billed monthly; UDP does not work on IPv6 or the shared IPv4);
+  - a `protocol = "udp"` service;
+  - the server binding `fly-global-services:7777`, so replies leave from the public address. `fly.toml` passes `-udp-addr fly-global-services:7777`.
+- **Root on Fly.** Fly mounts volumes owned by root, so the `fly` build target runs as root. Each Fly Machine is its own Firecracker microVM.
+- **WebTransport.** Not implemented. It would need QUIC on UDP 443 with our own TLS certificate, because the Fly proxy does not terminate QUIC.
+- **Manual steps.** The comment at the top of `fly.toml` lists them: create the app, volume and IPv4, set secrets, deploy.
 
 ### Rough cost (INR, assume ₹86 per USD; check current Fly pricing before relying on it)
 
