@@ -143,7 +143,8 @@ server/
     inbound/ws/              WebSocket transport (flushes on close)
     inbound/memnet/          in-memory transport for tests and bots
     inbound/netcond/         latency / jitter / loss conditioner (Conn and Transport decorators)
-    outbound/memstore/       in-memory rating store
+    outbound/memstore/       in-memory account store
+    outbound/pgstore/        Postgres account store (pgx, embedded schema)
     outbound/filereplay/     JSON replay files on disk
     outbound/sysclock/       wall clock
   internal/archtest/         enforces the layering rules below
@@ -207,6 +208,8 @@ cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1 -fill-wait
 ```
 
 The server binds to `127.0.0.1:8080` by default; pass `-addr :8080` to accept connections from other machines.
+
+Accounts live in memory unless `RIFT_PG_DSN` is set (for example `postgres://rift@127.0.0.1:5432/rift?sslmode=disable`); the schema is created on start. The Postgres adapter test runs when `RIFT_TEST_PG_DSN` points at a disposable database.
 
 Useful flags: `-arena open` (wall-free map), `-net-latency 60ms -net-jitter 15ms -net-loss 0.03` (condition every connection), `-replays DIR`.
 
