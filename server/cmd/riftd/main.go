@@ -16,7 +16,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/multi"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/netcond"
+	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/udp"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/ws"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/filereplay"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/memstore"
@@ -47,6 +49,7 @@ func serve(args []string) error {
 	fillWait := fs.Duration("fill-wait", 10*time.Second, "how long a reachable match waits for more players")
 	replays := fs.String("replays", "data/replays", "directory for replay files")
 	origins := fs.String("allow-origin", "localhost:5173", "comma-separated extra WebSocket origins (dev server)")
+	udpAddr := fs.String("udp-addr", "", "also serve the UDP transport on this address (for example 127.0.0.1:7777; on Fly.io fly-global-services:7777)")
 	maxConns := fs.Int64("max-conns", 1000, "maximum concurrent WebSocket connections")
 	lat := fs.Duration("net-latency", 0, "simulated one-way latency per direction")
 	jit := fs.Duration("net-jitter", 0, "simulated jitter per direction")
@@ -79,9 +82,17 @@ func serve(args []string) error {
 	wsrv := ws.NewServer(ctx, log, splitList(*origins))
 	wsrv.MaxConns = *maxConns
 	var transport ports.Transport = wsrv
+	if *udpAddr != "" {
+		us, err := udp.Listen(ctx, *udpAddr, log, udp.Options{MaxSessions: int(*maxConns)})
+		if err != nil {
+			return err
+		}
+		log.Info("udp transport", "addr", us.Addr().String())
+		transport = multi.Merge(ctx, wsrv, us)
+	}
 	if *lat > 0 || *jit > 0 || *loss > 0 {
 		p := netcond.Profile{Latency: *lat, Jitter: *jit, Loss: *loss}
-		transport = &netcond.Transport{Inner: wsrv, Cfg: netcond.Config{Up: p, Down: p, Seed: uint64(time.Now().UnixNano())}}
+		transport = &netcond.Transport{Inner: transport, Cfg: netcond.Config{Up: p, Down: p, Seed: uint64(time.Now().UnixNano())}}
 		log.Warn("network conditioner enabled", "latency", *lat, "jitter", *jit, "loss", *loss)
 	}
 

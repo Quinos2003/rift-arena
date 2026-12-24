@@ -173,3 +173,16 @@ func TestVersionMismatchIsRejected(t *testing.T) {
 	}
 	awaitClosed(t, c)
 }
+
+// Over datagrams the Account reply can be lost; a repeated Hello on the same
+// connection gets the same reply, secret included, instead of a new account.
+func TestRepeatedHelloRepeatsTheAccountReply(t *testing.T) {
+	env := startLobby(t)
+	c, first := register(t, env, "10.2.2.2")
+	_ = c.Send(wire.EncodeHello(wire.Hello{Version: wire.Version, Name: "p"}))
+	env.clk.Advance(250 * time.Millisecond)
+	again, err := wire.DecodeAccount(await(t, c, wire.MsgAccount))
+	if err != nil || again != first {
+		t.Fatalf("repeat %+v want %+v (%v)", again, first, err)
+	}
+}

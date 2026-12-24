@@ -113,9 +113,13 @@ The first Hello carries no account. The server registers one and replies with an
 
 `ports.Transport` / `ports.Conn` is a message-oriented interface (`Send([]byte)`, `Recv() <-chan []byte`, `Close()`). The protocol assumes an **unreliable, unordered** channel (sequence numbers, acks, redundant inputs, full snapshot fallback), so it works unchanged over:
 
-1. WebSocket (shipped first; reliable, so loss shows up as latency instead),
-2. WebTransport datagrams (planned),
-3. raw UDP for native clients and bots (planned).
+1. WebSocket (browser; reliable, so loss shows up as latency instead),
+2. raw UDP for native clients and bots (`-udp-addr`, shipped),
+3. WebTransport datagrams for browsers (planned; needs HTTP/3 and a certificate the browser pins by hash).
+
+UDP framing: every client datagram starts with a 16-byte cookie, `HMAC-SHA256(server key, 30 s epoch || peer address)` truncated. A datagram without a valid cookie gets only a 17-byte challenge (`0xFF || cookie`), never game data, and datagrams too small to carry a payload get nothing, so a spoofed source can neither open a session nor be used for amplification. Sessions are capped, rate-limited per peer and closed after 15 s of silence. Server datagrams are bare protocol messages.
+
+Because datagrams can be lost, the protocol repeats what must arrive: clients re-send Hello until the `Account` reply arrives (the lobby repeats that reply, secret included, on a duplicate Hello), the room repeats `Welcome` every 30 ticks until the client speaks, and `MatchEnd` is sent three times. Inputs are already redundant and snapshots fall back to full when a base is missing.
 
 ### Network conditioner
 
@@ -152,6 +156,8 @@ server/
       predict/               reference client: prediction, reconciliation, interpolation
   internal/adapters/
     inbound/ws/              WebSocket transport (flushes on close)
+    inbound/udp/             cookie-gated UDP transport and dialling client
+    inbound/multi/           merges transports so WebSocket and UDP share one lobby
     inbound/memnet/          in-memory transport for tests and bots
     inbound/netcond/         latency / jitter / loss conditioner (Conn and Transport decorators)
     outbound/memstore/       in-memory account store

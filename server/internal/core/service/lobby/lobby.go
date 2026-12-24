@@ -156,7 +156,7 @@ func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
 		_ = c.Close()
 		return
 	}
-	acct, err := l.identify(ctx, c, h)
+	acct, greeting, err := l.identify(ctx, c, h)
 	if err != nil {
 		// Never log the Hello itself: it carries the secret.
 		l.deps.Log.Warn("identify failed", "conn", c.ID(), "account", h.AccountID, "err", err)
@@ -179,7 +179,7 @@ func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
 		return
 	}
 	select {
-	case l.joins <- &matchmaking.Ticket{Token: acct.ID, Name: acct.Name, Rating: acct.Rating, Conn: c}:
+	case l.joins <- &matchmaking.Ticket{Token: acct.ID, Name: acct.Name, Rating: acct.Rating, Conn: c, Greeting: greeting}:
 	case <-ctx.Done():
 		_ = c.Close()
 	}
@@ -187,7 +187,7 @@ func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
 
 // identify registers a new account or authenticates an existing one, and
 // tells the client who it is (with the secret only on registration).
-func (l *Lobby) identify(ctx context.Context, c ports.Conn, h wire.Hello) (domain.Account, error) {
+func (l *Lobby) identify(ctx context.Context, c ports.Conn, h wire.Hello) (domain.Account, []byte, error) {
 	name := sanitizeName(h.Name)
 	var (
 		acct   domain.Account
@@ -204,13 +204,14 @@ func (l *Lobby) identify(ctx context.Context, c ports.Conn, h wire.Hello) (domai
 		}
 	}
 	if err != nil {
-		return domain.Account{}, err
+		return domain.Account{}, nil, err
 	}
-	_ = c.Send(wire.EncodeAccount(wire.Account{
+	greeting := wire.EncodeAccount(wire.Account{
 		AccountID: acct.ID, Secret: secret, Rating: int32(math.Round(acct.Rating.R)),
 		RD: uint16(math.Round(acct.Rating.RD)), Games: uint32(acct.Games),
-	}))
-	return acct, nil
+	})
+	_ = c.Send(greeting)
+	return acct, greeting, nil
 }
 
 func peerIP(c ports.Conn) string {
@@ -246,10 +247,14 @@ func (l *Lobby) prune() {
 					l.mm.Remove(tk.Token)
 					break drain
 				}
-				if wire.Type(b) == wire.MsgPing {
+				switch wire.Type(b) {
+				case wire.MsgPing:
 					if ts, err := wire.DecodeTimestamp(b); err == nil {
 						_ = tk.Conn.Send(wire.EncodePong(ts))
 					}
+				case wire.MsgHello:
+					// Our Account reply was lost; repeat it on the same connection.
+					_ = tk.Conn.Send(tk.Greeting)
 				}
 			default:
 				break drain
@@ -319,6 +324,10 @@ func (l *Lobby) updateAccount(ctx context.Context, id string, change func(*domai
 	}
 }
 
+// matchEndCopies is how many times MatchEnd is sent; the client handles it
+// idempotently.
+const matchEndCopies = 3
+
 // Dodge lockouts double per early exit: 1, 2, 4, 8, then 15 minutes.
 func lockout(dodges int) time.Duration {
 	d := time.Minute << min(max(dodges-1, 0), 4)
@@ -387,10 +396,13 @@ func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]d
 		if r, ok := after[p.Token]; ok {
 			a = r
 		}
-		_ = p.Conn.Send(wire.EncodeMatchEnd(wire.MatchEnd{
+		end := wire.EncodeMatchEnd(wire.MatchEnd{
 			Winner: res.Winner, Score: res.Score,
 			RatingBefore: int32(math.Round(b.R)), RatingAfter: int32(math.Round(a.R)), RD: uint16(math.Round(a.RD)),
-		}))
+		})
+		for range matchEndCopies { // datagram transports may drop one
+			_ = p.Conn.Send(end)
+		}
 		_ = p.Conn.Close()
 	}
 	l.deps.Log.Info("match end", "match", res.MatchID, "winner", res.Winner, "score", res.Score,
