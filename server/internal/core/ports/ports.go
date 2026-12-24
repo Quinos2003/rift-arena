@@ -34,6 +34,9 @@ type Transport interface {
 // ErrNotFound is returned by stores when a record does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrExists is returned when creating a record whose id is taken.
+var ErrExists = errors.New("already exists")
+
 // AccountStore persists accounts. Update replaces the stored record.
 type AccountStore interface {
 	Create(ctx context.Context, a domain.Account) error
