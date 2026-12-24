@@ -152,9 +152,13 @@ func TestWelcomeRoundTrip(t *testing.T) {
 }
 
 func TestSmallMessagesRoundTrip(t *testing.T) {
-	h := Hello{Version: Version, Name: "kite", Token: "abc"}
+	h := Hello{Version: Version, Name: "kite", AccountID: "a_0123456789abcdef01", Secret: "s3"}
 	if got, err := DecodeHello(EncodeHello(h)); err != nil || got != h {
 		t.Fatalf("hello %+v %v", got, err)
+	}
+	ac := Account{AccountID: "a_1", Secret: "ff", Rating: 1488, RD: 290, Games: 7}
+	if got, err := DecodeAccount(EncodeAccount(ac)); err != nil || got != ac {
+		t.Fatalf("account %+v %v", got, err)
 	}
 	q := Queue{Waiting: 3, Needed: 6, Window: 150}
 	if got, err := DecodeQueue(EncodeQueue(q)); err != nil || got != q {
