@@ -35,6 +35,7 @@ func (w *World) Snapshot() *Snapshot {
 		if p.Alive {
 			flags |= FlagAlive
 		}
+		flags |= p.Weapon << FlagWeaponShift
 		s.Entities = append(s.Entities, EntityState{
 			ID: p.ID, Team: p.Team, X: p.Pos.X, Y: p.Pos.Y, Aim: p.Aim,
 			HP: uint8(p.HP), Flags: flags, Kills: p.Kills, Deaths: p.Deaths,

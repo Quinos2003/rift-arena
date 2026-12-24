@@ -240,7 +240,7 @@ func TestInputValidation(t *testing.T) {
 		t.Fatalf("far-future seq accepted: lastSeq %d stats %+v", p.LastSeq, r.Stats(1))
 	}
 	// Unknown button bits are cleared before the world and the replay see them.
-	a.in <- wire.EncodeInput(wire.InputMsg{Inputs: []domain.Input{{Seq: 1, Buttons: 0xE0 | domain.BtnDown}}})
+	a.in <- wire.EncodeInput(wire.InputMsg{Inputs: []domain.Input{{Seq: 1, Buttons: 0x80 | domain.BtnDown}}})
 	r.Tick()
 	if p := r.World().Player(1); p.LastSeq != 1 || p.Pos.Y != start.Y+domain.MoveSpeed {
 		t.Fatalf("valid input not applied: %+v", p)

@@ -2,7 +2,7 @@
 // produced by the Go codec (wire_golden.json) to keep both sides in step.
 import type { Arena } from "./sim";
 
-export const VERSION = 3;
+export const VERSION = 4;
 export const MSG_HELLO = 0x01;
 export const MSG_WELCOME = 0x02;
 export const MSG_INPUT = 0x03;
@@ -23,6 +23,10 @@ export const REJECT_LOCKED = 6;
 export const MAX_INPUTS_PER_PACKET = 32;
 
 export const FLAG_ALIVE = 1;
+// Held weapon id lives in EntityState flags bits 1-2.
+export function weaponOf(flags: number): number {
+  return (flags >> 1) & 3;
+}
 export const EV_SHOT = 1;
 export const EV_KILL = 2;
 

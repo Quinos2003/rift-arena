@@ -45,7 +45,7 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("riftd", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP listen address (use :8080 to listen on all interfaces)")
 	static := fs.String("static", "", "directory of built client files to serve at /")
-	arena := fs.String("arena", "foundry", "arena id: foundry or open")
+	arena := fs.String("arena", "rotation", "arena id (foundry, canyon, twin-gates, open) or rotation")
 	minTeam := fs.Int("min-team", 3, "smallest team size a match may start with (1 for local testing)")
 	maxTeam := fs.Int("max-team", 8, "largest team size")
 	fillWait := fs.Duration("fill-wait", 10*time.Second, "how long a reachable match waits for more players")

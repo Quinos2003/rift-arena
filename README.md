@@ -20,11 +20,14 @@ Original IP. No names, maps, characters or art from existing games.
 | Win condition | First team to 50 kills, else most kills at time-out, else draw |
 | Player | Circle, radius 20 px, 100 HP |
 | Movement | 8-directional, 4 px per tick (240 px/s), diagonals scaled by 181/256 |
-| Weapon | Hitscan rifle, 20 damage, range 900 px, 8 tick cooldown (7.5 shots/s) |
+| Rifle (1) | 20 damage, range 900 px, 8 tick cooldown (7.5 shots/s) |
+| Scattergun (2) | 5 pellets x 12 damage, range 420 px, about 4 degrees between pellets, 40 tick cooldown |
+| Lance (3) | 70 damage, range 1600 px, 70 tick cooldown |
+| Weapon switch | 12 ticks before the next shot; selection rides in input bits 5-6 and is resent every tick, so a lost packet cannot drop it |
 | Respawn | 180 ticks (3 s) at a team spawn point |
-| Map | 2000 x 1200 px, axis-aligned rectangular walls, symmetric for both teams |
+| Maps | 2000 x 1200 px, axis-aligned rectangular walls, mirror-symmetric: `foundry`, `canyon`, `twin-gates`; ranked matches rotate through them (`-arena rotation`) |
 
-Controls: WASD to move, mouse to aim, left click to fire.
+Controls: WASD to move, mouse to aim, left click to fire, 1-3 to switch weapon.
 
 ## Netcode design
 
@@ -202,7 +205,7 @@ At 4.4 KB/s per player an 8v8 match sends about 0.25 GB per hour, under the 0.35
 7. **Replays:** input log recording, deterministic replay verification.
 8. **Transport v2:** WebTransport datagrams and UDP.
 9. **Hosting:** Fly.io Mumbai, metrics, load test with bots.
-10. **Polish:** more maps, weapons, spectator from replays.
+10. **Polish:** more maps and weapons (done), spectator from replays.
 
 ## Hosting (Fly.io, Mumbai `bom`)
 

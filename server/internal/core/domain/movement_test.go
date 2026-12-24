@@ -54,15 +54,83 @@ func TestMoveSlidesFlushAgainstWall(t *testing.T) {
 	}
 }
 
-func TestDefaultArenaSpawnsAreClear(t *testing.T) {
-	a := DefaultArena()
-	for team, sp := range a.Spawns {
-		for _, s := range sp {
-			if a.Blocked(s.X, s.Y) {
-				t.Fatalf("team %d spawn %+v inside wall", team, s)
+func TestArenasAreValid(t *testing.T) {
+	for _, id := range append(RankedArenas(), "open") {
+		a := ArenaByID(id)
+		if a == nil || a.ID != id {
+			t.Fatalf("arena %q not registered", id)
+		}
+		for team, sp := range a.Spawns {
+			if len(sp) == 0 {
+				t.Fatalf("%s: team %d has no spawns", id, team)
+			}
+			for _, s := range sp {
+				if a.Blocked(s.X, s.Y) {
+					t.Fatalf("%s: team %d spawn %+v inside wall", id, team, s)
+				}
+			}
+		}
+		for _, w := range a.Walls {
+			if w.W <= 0 || w.H <= 0 || w.X < 0 || w.Y < 0 || w.X+w.W > a.Width || w.Y+w.H > a.Height {
+				t.Fatalf("%s: wall %+v out of bounds", id, w)
+			}
+			// Point symmetry: every wall has its rotated twin.
+			twin := Rect{X: a.Width - w.X - w.W, Y: a.Height - w.Y - w.H, W: w.W, H: w.H}
+			found := false
+			for _, o := range a.Walls {
+				found = found || o == twin
+			}
+			if !found {
+				t.Fatalf("%s: wall %+v has no symmetric twin", id, w)
+			}
+		}
+		if reachable(a) < 0.6 {
+			t.Fatalf("%s: only %.0f%% of the floor is reachable from spawn", id, 100*reachable(a))
+		}
+	}
+}
+
+// reachable flood-fills a 20 px grid from team A's first spawn using the
+// real collision test and returns the reachable fraction of free cells. It
+// also requires team B's spawns to be reachable, so no map seals a side.
+func reachable(a *Arena) float64 {
+	const step = 20 * SubPx
+	cols, rows := int(a.Width/step), int(a.Height/step)
+	free := func(c, r int) bool {
+		x, y := int32(c)*step+step/2, int32(r)*step+step/2
+		return x >= PlayerRadius && y >= PlayerRadius && x <= a.Width-PlayerRadius && y <= a.Height-PlayerRadius && !a.Blocked(x, y)
+	}
+	seen := make([]bool, cols*rows)
+	start := a.Spawns[TeamA][0]
+	queue := [][2]int{{int(start.X / step), int(start.Y / step)}}
+	seen[queue[0][1]*cols+queue[0][0]] = true
+	n := 0
+	for len(queue) > 0 {
+		c := queue[0]
+		queue = queue[1:]
+		n++
+		for _, d := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+			x, y := c[0]+d[0], c[1]+d[1]
+			if x >= 0 && y >= 0 && x < cols && y < rows && !seen[y*cols+x] && free(x, y) {
+				seen[y*cols+x] = true
+				queue = append(queue, [2]int{x, y})
 			}
 		}
 	}
+	for _, s := range a.Spawns[TeamB] {
+		if !seen[int(s.Y/step)*cols+int(s.X/step)] {
+			return 0
+		}
+	}
+	total := 0
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			if free(c, r) {
+				total++
+			}
+		}
+	}
+	return float64(n) / float64(total)
 }
 
 // movementGolden is shared with the TypeScript client tests

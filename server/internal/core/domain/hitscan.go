@@ -73,9 +73,14 @@ type ShotResult struct {
 // (possibly rewound) target positions. skip[i] excludes target i (shooter,
 // teammates, dead players).
 func TraceShot(a *Arena, origin Vec, aim uint16, targets []Vec, skip []bool) ShotResult {
+	return TraceShotRange(a, origin, aim, ShotRange, targets, skip)
+}
+
+// TraceShotRange is TraceShot with an explicit maximum range.
+func TraceShotRange(a *Arena, origin Vec, aim uint16, maxRange int32, targets []Vec, skip []bool) ShotResult {
 	dx, dy := AimDir(aim)
 	ox, oy := float64(origin.X), float64(origin.Y)
-	best := float64(ShotRange)
+	best := float64(maxRange)
 	victim := -1
 	for _, w := range a.Walls {
 		if t, ok := rayRect(ox, oy, dx, dy, w); ok && t < best {
