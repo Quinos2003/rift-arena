@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc",
+    "build": "tsc && vite build",
     "typecheck": "tsc",
-    "test": "vitest run"
+    "test": "vitest run",
+    "smoke": "vite-node scripts/smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
