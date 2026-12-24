@@ -8,6 +8,7 @@ import {
   decodeWelcome,
   encodeHello,
   encodeInput,
+  encodeSpectate,
   ErrMissingBase,
   Reader,
   Writer,
@@ -45,6 +46,7 @@ describe("wire protocol against Go golden bytes", () => {
     const inputs: Input[] = g.input.Inputs;
     expect(toHex(encodeInput(g.input.AckTick, inputs))).toBe(g.inputHex);
     expect(toHex(encodeHello(g.hello.Name, g.hello.AccountID, g.hello.Secret))).toBe(g.helloHex);
+    expect(toHex(encodeSpectate(g.spectate.MatchID))).toBe(g.spectateHex);
   });
 
   it("decodes welcome and match end", () => {

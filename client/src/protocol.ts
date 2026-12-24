@@ -2,7 +2,7 @@
 // produced by the Go codec (wire_golden.json) to keep both sides in step.
 import type { Arena } from "./sim";
 
-export const VERSION = 4;
+export const VERSION = 5;
 export const MSG_HELLO = 0x01;
 export const MSG_WELCOME = 0x02;
 export const MSG_INPUT = 0x03;
@@ -13,6 +13,7 @@ export const MSG_PING = 0x07;
 export const MSG_PONG = 0x08;
 export const MSG_ACCOUNT = 0x09;
 export const MSG_REJECT = 0x0a;
+export const MSG_SPECTATE = 0x0b;
 
 export const REJECT_VERSION = 1;
 export const REJECT_AUTH = 2;
@@ -20,6 +21,9 @@ export const REJECT_RATE_LIMITED = 3;
 export const REJECT_FULL = 4;
 export const REJECT_INTERNAL = 5;
 export const REJECT_LOCKED = 6;
+export const REJECT_NO_MATCH = 7;
+/** Welcome player id of a spectator; real players start at 1. */
+export const SPECTATOR_ID = 0;
 export const MAX_INPUTS_PER_PACKET = 32;
 
 export const FLAG_ALIVE = 1;
@@ -221,6 +225,15 @@ export function encodeHello(name: string, accountId: string, secret: string): Ui
   return w.bytes();
 }
 
+/** Asks to watch a live match; an empty matchId picks any live match. */
+export function encodeSpectate(matchId: string): Uint8Array {
+  const w = new Writer();
+  w.u8(MSG_SPECTATE);
+  w.u8(VERSION);
+  w.str(matchId);
+  return w.bytes();
+}
+
 export interface Account {
   accountId: string;
   /** Only set right after registration; store it, it is never sent again. */
@@ -382,6 +395,8 @@ export function rejectMessage(r: Reject): string {
       return `You left a match early. Matchmaking reopens in ${Math.max(1, Math.ceil(r.retryAfter / 60))} min.`;
     case REJECT_FULL:
       return "The server is full. Try again later.";
+    case REJECT_NO_MATCH:
+      return "No live match to watch right now.";
     default:
       return "Something went wrong on the server. Try again.";
   }
