@@ -14,7 +14,7 @@ function bot(name: string, shoot: boolean): Promise<string> {
     let p: Predictor | undefined;
     let snaps = 0, queue = 0;
     let t = 0;
-    ws.onopen = () => ws.send(encodeHello(name, "tok-" + name + "-12345"));
+    ws.onopen = () => ws.send(encodeHello(name, "", ""));
     ws.onmessage = (ev) => {
       const b = new Uint8Array(ev.data as ArrayBuffer);
       const ty = msgType(b);
