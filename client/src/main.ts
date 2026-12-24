@@ -3,6 +3,7 @@ import {
   decodeMatchEnd,
   decodeReject,
   decodeQueue,
+  decodeReplayStream,
   decodeTimestamp,
   decodeWelcome,
   encodeHello,
@@ -26,6 +27,7 @@ import {
 } from "./protocol";
 import type { RosterEntry } from "./protocol";
 import { Predictor } from "./predict";
+import { ReplayPlayer } from "./replay";
 import {
   aimFromAngle,
   angleFromAim,
@@ -52,6 +54,8 @@ const statusEl = document.getElementById("status")!;
 const nameEl = document.getElementById("name") as HTMLInputElement;
 const playBtn = document.getElementById("play") as HTMLButtonElement;
 const watchBtn = document.getElementById("watch") as HTMLButtonElement;
+const replaysBtn = document.getElementById("replays") as HTMLButtonElement;
+const replayList = document.getElementById("replay-list")!;
 
 nameEl.value = localStorage.getItem("rift.name") ?? "";
 // Accounts are kept per profile so two windows on one machine can be two
@@ -80,6 +84,7 @@ const MAX_RECONNECTS = 5;
 
 let ws: WebSocket | undefined;
 let pred: Predictor | undefined;
+let replay: ReplayPlayer | undefined;
 let roster = new Map<number, RosterEntry>();
 let rtt = 0;
 let pingTimer = 0;
@@ -108,6 +113,10 @@ let firing = false;
 let weapon = 0;
 
 addEventListener("keydown", (e) => {
+  if (replay && replayKey(replay, e.code)) {
+    e.preventDefault();
+    return;
+  }
   keys.add(e.code);
   const n = ["Digit1", "Digit2", "Digit3"].indexOf(e.code);
   if (n >= 0 && n < WEAPONS.length) weapon = n;
@@ -118,7 +127,14 @@ addEventListener("blur", () => {
   firing = false;
 });
 canvas.addEventListener("mousemove", (e) => (mouse = { x: e.offsetX, y: e.offsetY }));
-canvas.addEventListener("mousedown", (e) => e.button === 0 && (firing = true));
+canvas.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  if (replay) {
+    seekFromBar(replay, e.offsetX * devicePixelRatio, e.offsetY * devicePixelRatio);
+    return;
+  }
+  firing = true;
+});
 addEventListener("mouseup", (e) => e.button === 0 && (firing = false));
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
@@ -244,12 +260,147 @@ function onMessage(b: Uint8Array) {
 
 playBtn.onclick = () => {
   pred = undefined;
+  replay = undefined;
   connect();
 };
 watchBtn.onclick = () => {
   pred = undefined;
+  replay = undefined;
   connect(true);
 };
+replaysBtn.onclick = () => void listReplays();
+
+// --- replay viewer --------------------------------------------------------
+
+interface ReplaySummary {
+  id: string;
+  arena: string;
+  ticks: number;
+  players: string[];
+  endedEarly: boolean;
+}
+
+function clock(ticks: number): string {
+  const secs = Math.max(0, Math.ceil(ticks / TICK_RATE));
+  return `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
+}
+
+async function listReplays() {
+  replayList.replaceChildren();
+  setStatus("Loading replays...");
+  let list: ReplaySummary[];
+  try {
+    const res = await fetch("/api/replays");
+    if (!res.ok) throw new Error(String(res.status));
+    list = await res.json();
+  } catch {
+    setStatus("Could not load the replay list.");
+    return;
+  }
+  setStatus(list.length ? "Pick a match to watch." : "No replays yet. Play a match first.");
+  for (const r of list) {
+    const b = document.createElement("button");
+    b.className = "replay";
+    // textContent, never innerHTML: player names come from other players.
+    b.textContent = `${r.arena}  ${clock(r.ticks)}${r.endedEarly ? " (ended early)" : ""}  ${r.players.join(", ")}`;
+    b.onclick = () => void openReplay(r.id);
+    replayList.append(b);
+  }
+}
+
+async function openReplay(id: string) {
+  setStatus("Loading replay...");
+  try {
+    const res = await fetch(`/api/replays/${encodeURIComponent(id)}`);
+    if (res.status === 503) {
+      setStatus("The server is busy rendering replays. Try again in a moment.");
+      return;
+    }
+    if (!res.ok) throw new Error(String(res.status));
+    const p = new ReplayPlayer(decodeReplayStream(new Uint8Array(await res.arrayBuffer())));
+    ws?.close();
+    pred = undefined;
+    replay = p;
+    roster = new Map(p.roster.map((r) => [r.id, r]));
+    tracers = [];
+    feed = [];
+    replayList.replaceChildren();
+    showPanel(false);
+  } catch {
+    setStatus("That replay is not available.");
+  }
+}
+
+function closeReplay() {
+  replay = undefined;
+  setStatus("");
+  showPanel(true);
+}
+
+const SEEK_TICKS = 5 * TICK_RATE;
+
+/** Handles a replay control key; returns false for keys it does not use. */
+function replayKey(p: ReplayPlayer, code: string): boolean {
+  switch (code) {
+    case "Space":
+      p.togglePlay();
+      return true;
+    case "ArrowLeft":
+      p.seek(p.time - SEEK_TICKS);
+      return true;
+    case "ArrowRight":
+      p.seek(p.time + SEEK_TICKS);
+      return true;
+    case "Minus":
+    case "BracketLeft":
+      p.slower();
+      return true;
+    case "Equal":
+    case "BracketRight":
+      p.faster();
+      return true;
+    case "Escape":
+      closeReplay();
+      return true;
+  }
+  return false;
+}
+
+// Progress bar geometry, in canvas pixels.
+function barRect() {
+  const dpr = devicePixelRatio;
+  return { x: 12 * dpr, y: canvas.height - 26 * dpr, w: canvas.width - 24 * dpr, h: 8 * dpr };
+}
+
+function seekFromBar(p: ReplayPlayer, x: number, y: number) {
+  const b = barRect();
+  if (y < b.y - 8 * devicePixelRatio || y > b.y + b.h + 8 * devicePixelRatio) return;
+  const f = Math.min(1, Math.max(0, (x - b.x) / b.w));
+  p.seek(p.firstTick + f * (p.lastTick - p.firstTick));
+}
+
+function drawReplayHud(p: ReplayPlayer) {
+  const dpr = devicePixelRatio;
+  const b = barRect();
+  const f = (p.time - p.firstTick) / Math.max(1, p.lastTick - p.firstTick);
+  ctx.fillStyle = "#21262d";
+  ctx.fillRect(b.x, b.y, b.w, b.h);
+  ctx.fillStyle = "#4cc2ff";
+  ctx.fillRect(b.x, b.y, b.w * f, b.h);
+  ctx.font = `${12 * dpr}px system-ui`;
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#e6edf3";
+  const state = p.ended ? "ended" : p.playing ? "playing" : "paused";
+  ctx.fillText(
+    `REPLAY ${clock(p.time - p.firstTick)} / ${clock(p.lastTick - p.firstTick)}  ${p.speed}x  ${state}   ` +
+      "space play/pause   arrows 5 s   - + speed   click bar to seek   esc exit",
+    12 * dpr,
+    b.y - 8 * dpr,
+  );
+}
+
+const replayParam = new URLSearchParams(location.search).get("replay");
+if (replayParam) void openReplay(replayParam);
 nameEl.addEventListener("keydown", (e) => e.key === "Enter" && connect());
 
 // --- view transform -------------------------------------------------------
@@ -268,8 +419,9 @@ addEventListener("resize", layout);
 layout();
 
 function fit() {
-  const aw = pred ? pred.arena.width : 2000 * SUB_PX;
-  const ah = pred ? pred.arena.height : 1200 * SUB_PX;
+  const v = pred ?? replay;
+  const aw = v ? v.arena.width : 2000 * SUB_PX;
+  const ah = v ? v.arena.height : 1200 * SUB_PX;
   scale = Math.min(canvas.width / aw, (canvas.height - 40 * devicePixelRatio) / ah) * 0.97;
   originX = (canvas.width - aw * scale) / 2;
   originY = (canvas.height - ah * scale) / 2 + 16 * devicePixelRatio;
@@ -314,6 +466,9 @@ function frame(now: number) {
     }
     pred.decaySmoothing(dt);
     consumeEvents(now);
+  } else if (replay) {
+    replay.advance(dt);
+    consumeEvents(now);
   }
   draw(now);
   requestAnimationFrame(frame);
@@ -325,15 +480,16 @@ function nameOf(id: number) {
 }
 
 function consumeEvents(now: number) {
-  if (!pred) return;
-  for (const e of pred.events) {
+  const v = pred ?? replay;
+  if (!v) return;
+  for (const e of v.events) {
     if (e.kind === EV_SHOT) {
       tracers.push({ x1: e.from.x, y1: e.from.y, x2: e.to.x, y2: e.to.y, team: roster.get(e.a)?.team ?? 0, until: now + 120 });
     } else if (e.kind === EV_KILL) {
       feed.push({ text: `${nameOf(e.a)}  >  ${nameOf(e.b)}`, until: now + 4000 });
     }
   }
-  pred.events = [];
+  v.events = [];
   tracers = tracers.filter((t) => t.until > now);
   feed = feed.filter((f) => f.until > now).slice(-5);
 }
@@ -376,8 +532,9 @@ function drawPlayer(x: number, y: number, aim: number, team: number, hp: number,
 function draw(now: number) {
   ctx.fillStyle = "#0d1117";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (!pred) return;
-  const a = pred.arena;
+  const v = pred ?? replay;
+  if (!v) return;
+  const a = v.arena;
   ctx.fillStyle = "#11161d";
   ctx.fillRect(sx(0), sy(0), a.width * scale, a.height * scale);
   ctx.strokeStyle = "#30363d";
@@ -386,17 +543,17 @@ function draw(now: number) {
   ctx.fillStyle = "#30363d";
   for (const w of a.walls) ctx.fillRect(sx(w.x), sy(w.y), w.w * scale, w.h * scale);
 
-  const snap = pred.latest;
+  const snap = v.latest;
   if (!snap) return;
-  const rt = pred.renderTime();
+  const rt = v.renderTime();
   for (const e of snap.entities) {
-    if (e.id === pred.self) continue;
-    const ip = pred.interpolated(e.id, rt);
+    if (pred && e.id === pred.self) continue;
+    const ip = v.interpolated(e.id, rt);
     if (!ip) continue;
     drawPlayer(ip.pos.x, ip.pos.y, e.aim, e.team, e.hp, nameOf(e.id), false, ip.alive);
   }
-  const me = snap.entities.find((e) => e.id === pred!.self);
-  if (me) {
+  const me = pred ? snap.entities.find((e) => e.id === pred!.self) : undefined;
+  if (pred && me) {
     const m = mouseWorld();
     const aim = aimFromAngle(Math.atan2(m.y - pred.pos.y, m.x - pred.pos.x));
     drawPlayer(pred.pos.x + pred.smoothing.x, pred.pos.y + pred.smoothing.y, aim, me.team, me.hp, nameOf(me.id), true, pred.alive);
@@ -415,14 +572,12 @@ function draw(now: number) {
 
   // HUD
   const dpr = devicePixelRatio;
-  const secs = Math.ceil(snap.ticksLeft / TICK_RATE);
-  const clock = `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
   ctx.font = `bold ${18 * dpr}px system-ui`;
   ctx.textAlign = "center";
   ctx.fillStyle = TEAM_COLORS[0];
   ctx.fillText(String(snap.score[0]), canvas.width / 2 - 60 * dpr, 24 * dpr);
   ctx.fillStyle = "#e6edf3";
-  ctx.fillText(clock, canvas.width / 2, 24 * dpr);
+  ctx.fillText(clock(snap.ticksLeft), canvas.width / 2, 24 * dpr);
   ctx.fillStyle = TEAM_COLORS[1];
   ctx.fillText(String(snap.score[1]), canvas.width / 2 + 60 * dpr, 24 * dpr);
 
@@ -433,6 +588,10 @@ function draw(now: number) {
     ctx.fillText(f.text, canvas.width - 12 * dpr, (24 + i * 16) * dpr);
   });
 
+  if (!pred) {
+    if (replay) drawReplayHud(replay);
+    return;
+  }
   ctx.textAlign = "left";
   ctx.fillStyle = "#8b949e";
   const stats = [
