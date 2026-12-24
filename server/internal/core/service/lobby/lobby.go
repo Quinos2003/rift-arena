@@ -25,6 +25,15 @@ import (
 // RotateArenas as Config.ArenaID cycles through domain.RankedArenas.
 const RotateArenas = "rotation"
 
+// arenaFor picks the arena for the n-th match (1-based).
+func arenaFor(configured string, n int) string {
+	if configured != RotateArenas {
+		return configured
+	}
+	ranked := domain.RankedArenas()
+	return ranked[(n-1)%len(ranked)]
+}
+
 // Config tunes the lobby.
 type Config struct {
 	Matchmaking  matchmaking.Config
@@ -294,11 +303,7 @@ func (l *Lobby) start(ctx context.Context, p matchmaking.Plan) {
 			next++
 		}
 	}
-	arenaID := l.cfg.ArenaID
-	if arenaID == RotateArenas {
-		ranked := domain.RankedArenas()
-		arenaID = ranked[(l.matches-1)%len(ranked)]
-	}
+	arenaID := arenaFor(l.cfg.ArenaID, l.matches)
 	l.deps.Log.Info("match start", "match", id, "players", len(seats), "arena", arenaID)
 	room := game.NewRoom(id, domain.ArenaByID(arenaID), seats, seed, l.cfg.Game)
 	if l.deps.Metrics != nil {
