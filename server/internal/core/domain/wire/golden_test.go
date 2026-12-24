@@ -36,6 +36,9 @@ type wireGolden struct {
 	MatchHex string           `json:"matchEndHex"`
 	Spectate Spectate         `json:"spectate"`
 	SpecHex  string           `json:"spectateHex"`
+	// Replay stream: the welcome above, then base as a full frame and cur
+	// (with events) as a delta against it.
+	ReplayHex string `json:"replayHex"`
 }
 
 type goldenEvent struct {
@@ -81,6 +84,10 @@ func buildWireGolden() wireGolden {
 		Account: acc, AccHex: hex.EncodeToString(EncodeAccount(acc)),
 		MatchEnd: me, MatchHex: hex.EncodeToString(EncodeMatchEnd(me)),
 		Spectate: spec, SpecHex: hex.EncodeToString(EncodeSpectate(spec)),
+		ReplayHex: hex.EncodeToString(EncodeReplayStream(EncodeWelcome(welcome), 2, [][]byte{
+			EncodeSnapshot(SnapshotMsg{Snap: base}, nil),
+			EncodeSnapshot(SnapshotMsg{Snap: cur, Events: events}, base),
+		})),
 	}
 }
 
