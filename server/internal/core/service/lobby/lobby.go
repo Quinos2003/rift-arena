@@ -75,6 +75,8 @@ type Lobby struct {
 
 	mu      sync.Mutex
 	active  map[string]*game.Room // account id -> running match
+	rooms   map[string]*game.Room // match id -> running match
+	latest  string                // id of the most recently started match
 	matches int
 	wg      sync.WaitGroup
 }
@@ -87,6 +89,7 @@ func New(cfg Config, deps Deps) *Lobby {
 		accounts: accounts.New(deps.Accounts, deps.Entropy, deps.Clock),
 		joins:    make(chan *matchmaking.Ticket, 64),
 		active:   map[string]*game.Room{},
+		rooms:    map[string]*game.Room{},
 	}
 }
 
@@ -161,6 +164,10 @@ func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
 		return
 	case <-ctx.Done():
 		_ = c.Close()
+		return
+	}
+	if wire.Type(b) == wire.MsgSpectate {
+		l.spectate(c, b)
 		return
 	}
 	h, err := wire.DecodeHello(b)
@@ -314,6 +321,8 @@ func (l *Lobby) start(ctx context.Context, p matchmaking.Plan) {
 	for _, s := range seats {
 		l.active[s.Token] = room
 	}
+	l.rooms[id] = room
+	l.latest = id
 	l.mu.Unlock()
 	l.wg.Add(1)
 	go func() {
@@ -443,4 +452,43 @@ func (l *Lobby) clearActive(res game.Result) {
 	for _, p := range res.Players {
 		delete(l.active, p.Token)
 	}
+	delete(l.rooms, res.MatchID)
+}
+
+// spectate attaches a watcher to a live match: the one named, or the newest.
+// Watching needs no account; the room delays what spectators see.
+func (l *Lobby) spectate(c ports.Conn, b []byte) {
+	m, err := wire.DecodeSpectate(b)
+	if err != nil || m.Version != wire.Version {
+		_ = c.Send(wire.EncodeReject(wire.Reject{Code: wire.RejectVersion}))
+		_ = c.Close()
+		return
+	}
+	room := l.liveRoom(m.MatchID)
+	if room == nil {
+		_ = c.Send(wire.EncodeReject(wire.Reject{Code: wire.RejectNoMatch}))
+		_ = c.Close()
+		return
+	}
+	if !room.Spectate(c) {
+		_ = c.Send(wire.EncodeReject(wire.Reject{Code: wire.RejectFull}))
+		_ = c.Close()
+		return
+	}
+	l.deps.Log.Info("spectating", "conn", c.ID(), "match", room.ID)
+}
+
+func (l *Lobby) liveRoom(id string) *game.Room {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if id != "" {
+		return l.rooms[id]
+	}
+	if r := l.rooms[l.latest]; r != nil {
+		return r
+	}
+	for _, r := range l.rooms {
+		return r
+	}
+	return nil
 }
