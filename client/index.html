@@ -13,6 +13,8 @@
       #panel p { color: #8b949e; margin: 6px 0 16px; }
       #panel input { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; padding: 8px; width: 180px; }
       #panel button { background: #238636; color: white; border: 0; border-radius: 4px; padding: 8px 16px; margin-left: 6px; cursor: pointer; }
+      #replay-list { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; max-height: 50vh; overflow-y: auto; }
+      #replay-list button.replay { margin: 0; background: #21262d; color: #e6edf3; text-align: left; }
       #status { margin-top: 14px; color: #8b949e; min-height: 1.4em; }
       .hidden { display: none !important; }
     </style>
@@ -26,6 +28,8 @@
         <input id="name" maxlength="16" placeholder="callsign" />
         <button id="play">Find match</button>
         <button id="watch">Watch</button>
+        <button id="replays">Replays</button>
+        <div id="replay-list"></div>
         <div id="status"></div>
       </div>
     </div>

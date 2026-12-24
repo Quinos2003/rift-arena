@@ -120,6 +120,13 @@ The first Hello carries no account. The server registers one and replies with an
 - Spectators get the same delta snapshots and events as players and ack them through `Input` messages; the inputs in those messages are ignored, so a watcher cannot steer anyone. An ack for a tick that was not sent yet is ignored.
 - At most 8 spectators per room (`Reject` code 4 beyond that). At match end the pending frames are flushed, then `MatchEnd` (no rating fields) and close. In the browser client, press Watch (or open `?match=ID`).
 
+### Replay viewer
+
+- Every finished match is stored as its input log. The browser viewer does not simulate: `GET /api/replays/{id}` re-runs the log on the server and returns a replay stream, `RIFTRPL1`, then the spectator Welcome (arena, roster), then one snapshot message per 2 ticks with the events since the previous frame, each a delta against the frame before. The client decodes it with the live snapshot decoder, so the viewer shares the netcode path and the cross-language golden test covers it.
+- `GET /api/replays` lists the 20 newest matches this build can replay (older `ReplayVersion` logs are skipped).
+- Rendering is bounded: 2 concurrent renders (503 with `Retry-After` beyond that), 8 rendered streams cached, ids validated before the store is touched, fixed error text. A 26 s 1v1 match is 19 KB, 6 KB gzipped.
+- Controls: space play/pause, arrows seek 5 s, `-`/`+` speed (0.25x to 4x), click the bar to seek, Esc to leave. `?replay=ID` opens one directly.
+
 ### Transport
 
 `ports.Transport` / `ports.Conn` is a message-oriented interface (`Send([]byte)`, `Recv() <-chan []byte`, `Close()`). The protocol assumes an **unreliable, unordered** channel (sequence numbers, acks, redundant inputs, full snapshot fallback), so it works unchanged over:
@@ -158,15 +165,19 @@ server/
     domain/                  world, movement, collision, hitscan, rewind history,
                              snapshot model, glicko2, replay log, seeded RNG
     domain/wire/             binary protocol and delta snapshot codec
-    ports/                   Transport, Conn, RatingStore, ReplayStore, Clock
+    ports/                   Transport, Conn, AccountStore, ReplayStore, Clock, Entropy
     service/
-      game/                  room: tick loop, input queues, acks, delta snapshots, replay recording
+      game/                  room: tick loop, input queues, acks, delta snapshots, replay recording, delayed spectators
       lobby/                 handshake, queue loop, match lifecycle, rating + replay persistence
       matchmaking/           rating-window queue, snake-draft balancing, team Glicko-2 updates
       replay/                replay runner and hash-checkpoint verifier
+      replayview/            renders stored replays to delta-snapshot streams (bounded cache and renders)
+      accounts/              registration, secret check, per-address limits
+      metrics/               tick-time histogram and bandwidth counters
       predict/               reference client: prediction, reconciliation, interpolation
   internal/adapters/
     inbound/ws/              WebSocket transport (flushes on close)
+    inbound/replayhttp/      GET /api/replays and /api/replays/{id}
     inbound/udp/             cookie-gated UDP transport and dialling client
     inbound/multi/           merges transports so WebSocket and UDP share one lobby
     inbound/memnet/          in-memory transport for tests and bots
@@ -181,6 +192,7 @@ client/                      Vite + TypeScript + Canvas 2D
   src/sim.ts                 integer movement + collision (mirror of Go, golden-tested)
   src/protocol.ts            codec (mirror of Go, golden-tested against Go bytes)
   src/predict.ts             prediction, reconciliation, adaptive interpolation
+  src/replay.ts              replay player: frames, speed, pause, seek
   src/main.ts                input, fixed-step loop, render, HUD
   scripts/smoke.ts           headless two-bot smoke test over a real WebSocket
 ```
@@ -213,7 +225,7 @@ At 4.4 KB/s per player an 8v8 match sends about 0.25 GB per hour, under the 0.35
 7. **Replays:** input log recording, deterministic replay verification.
 8. **Transport v2:** WebTransport datagrams and UDP.
 9. **Hosting:** Fly.io Mumbai, metrics, load test with bots.
-10. **Polish:** more maps and weapons (done), spectator from replays.
+10. **Polish:** more maps and weapons, live spectators, replay viewer (done).
 
 ## Hosting (Fly.io, Mumbai `bom`)
 
