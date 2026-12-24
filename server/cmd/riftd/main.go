@@ -45,6 +45,7 @@ func serve(args []string) error {
 	fillWait := fs.Duration("fill-wait", 10*time.Second, "how long a reachable match waits for more players")
 	replays := fs.String("replays", "data/replays", "directory for replay files")
 	origins := fs.String("allow-origin", "localhost:5173", "comma-separated extra WebSocket origins (dev server)")
+	maxConns := fs.Int64("max-conns", 1000, "maximum concurrent WebSocket connections")
 	lat := fs.Duration("net-latency", 0, "simulated one-way latency per direction")
 	jit := fs.Duration("net-jitter", 0, "simulated jitter per direction")
 	loss := fs.Float64("net-loss", 0, "simulated packet loss per direction (0..1)")
@@ -61,6 +62,7 @@ func serve(args []string) error {
 		return err
 	}
 	wsrv := ws.NewServer(ctx, log, splitList(*origins))
+	wsrv.MaxConns = *maxConns
 	var transport ports.Transport = wsrv
 	if *lat > 0 || *jit > 0 || *loss > 0 {
 		p := netcond.Profile{Latency: *lat, Jitter: *jit, Loss: *loss}
