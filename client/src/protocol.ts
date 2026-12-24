@@ -12,6 +12,13 @@ export const MSG_MATCH_END = 0x06;
 export const MSG_PING = 0x07;
 export const MSG_PONG = 0x08;
 export const MSG_ACCOUNT = 0x09;
+export const MSG_REJECT = 0x0a;
+
+export const REJECT_VERSION = 1;
+export const REJECT_AUTH = 2;
+export const REJECT_RATE_LIMITED = 3;
+export const REJECT_FULL = 4;
+export const REJECT_INTERNAL = 5;
 export const MAX_INPUTS_PER_PACKET = 32;
 
 export const FLAG_ALIVE = 1;
@@ -342,4 +349,31 @@ export function decodeSnapshot(b: Uint8Array, lookup: (tick: number) => Snapshot
   }
   snap.entities = [...ents.values()].sort((a, b) => a.id - b.id);
   return { baseTick, lastInputSeq, snap, events };
+}
+
+export interface Reject {
+  code: number;
+  retryAfter: number;
+}
+
+export function decodeReject(b: Uint8Array): Reject {
+  const r = new Reader(b);
+  expect(r, MSG_REJECT);
+  return { code: r.u8(), retryAfter: r.u32() };
+}
+
+/** Fixed user-facing text per reject code; the server never sends text. */
+export function rejectMessage(r: Reject): string {
+  switch (r.code) {
+    case REJECT_VERSION:
+      return "This client is out of date. Reload the page.";
+    case REJECT_AUTH:
+      return "Your saved account was not accepted. A new one will be created next time.";
+    case REJECT_RATE_LIMITED:
+      return `Too many new accounts from this network. Try again in ${Math.ceil(r.retryAfter / 60)} min.`;
+    case REJECT_FULL:
+      return "The server is full. Try again later.";
+    default:
+      return "Something went wrong on the server. Try again.";
+  }
 }

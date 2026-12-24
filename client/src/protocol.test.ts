@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   decodeAccount,
   decodeMatchEnd,
+  decodeReject,
   decodeSnapshot,
   decodeWelcome,
   encodeHello,
@@ -59,6 +60,7 @@ describe("wire protocol against Go golden bytes", () => {
       rd: g.account.RD,
       games: g.account.Games,
     });
+    expect(decodeReject(hex(g.rejectHex))).toEqual({ code: g.reject.Code, retryAfter: g.reject.RetryAfter });
     const m = decodeMatchEnd(hex(g.matchEndHex));
     expect(m).toEqual({
       winner: g.matchEnd.Winner,

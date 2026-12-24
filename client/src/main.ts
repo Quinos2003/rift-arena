@@ -1,6 +1,7 @@
 import {
   decodeAccount,
   decodeMatchEnd,
+  decodeReject,
   decodeQueue,
   decodeTimestamp,
   decodeWelcome,
@@ -11,6 +12,9 @@ import {
   FLAG_ALIVE,
   MSG_ACCOUNT,
   MSG_MATCH_END,
+  MSG_REJECT,
+  REJECT_AUTH,
+  rejectMessage,
   MSG_PONG,
   MSG_QUEUE,
   MSG_SNAPSHOT,
@@ -60,7 +64,7 @@ function loadAccount(): SavedAccount | undefined {
     return undefined;
   }
 }
-let identified = false;
+let rejected = false;
 
 let ws: WebSocket | undefined;
 let pred: Predictor | undefined;
@@ -114,7 +118,7 @@ function connect() {
   ws.binaryType = "arraybuffer";
   playBtn.disabled = true;
   setStatus("Connecting...");
-  identified = false;
+  rejected = false;
   const saved = loadAccount();
   ws.onopen = () => {
     ws!.send(encodeHello(name, saved?.id ?? "", saved?.secret ?? ""));
@@ -125,11 +129,7 @@ function connect() {
   ws.onclose = () => {
     clearInterval(pingTimer);
     playBtn.disabled = false;
-    if (!identified && saved) {
-      localStorage.removeItem(accountKey);
-      setStatus("The saved account was rejected; a new one will be created next time.");
-      return;
-    }
+    if (rejected) return; // the reject message is already on screen
     if (pred && !panel.classList.contains("hidden")) return; // match-end screen is showing
     if (pred) {
       setStatus("Disconnected.");
@@ -145,9 +145,16 @@ function onMessage(b: Uint8Array) {
   switch (msgType(b)) {
     case MSG_ACCOUNT: {
       const a = decodeAccount(b);
-      identified = true;
       if (a.secret) localStorage.setItem(accountKey, JSON.stringify({ id: a.accountId, secret: a.secret }));
       setStatus(`Signed in (rating ${a.rating}, ${a.games} games). Searching for a match...`);
+      break;
+    }
+    case MSG_REJECT: {
+      const r = decodeReject(b);
+      rejected = true;
+      if (r.code === REJECT_AUTH) localStorage.removeItem(accountKey);
+      setStatus(rejectMessage(r));
+      showPanel(true);
       break;
     }
     case MSG_QUEUE: {
