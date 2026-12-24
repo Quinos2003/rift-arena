@@ -33,6 +33,9 @@ type Ticket struct {
 	Rating domain.Rating
 	Since  time.Time
 	Conn   ports.Conn
+	// Greeting is the Account message sent at login, kept so it can be
+	// repeated if the client re-sends Hello over a lossy transport.
+	Greeting []byte
 }
 
 // Plan is a match ready to start. Teams[i] are the players on team i.
