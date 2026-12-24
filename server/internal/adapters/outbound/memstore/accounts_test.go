@@ -16,7 +16,7 @@ func TestAccountsCRUD(t *testing.T) {
 	if err := s.Create(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Create(ctx, a); !errors.Is(err, ErrExists) {
+	if err := s.Create(ctx, a); !errors.Is(err, ports.ErrExists) {
 		t.Fatalf("duplicate create: %v", err)
 	}
 	a.Games = 3
