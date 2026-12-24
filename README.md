@@ -176,6 +176,21 @@ client/                      Vite + TypeScript + Canvas 2D
 
 Layering (checked by `internal/archtest`): `domain` imports only the standard library and itself; `ports` adds `domain`; `service` adds `ports`. Core never imports `net`, `os`, `database/sql` or `math/rand`.
 
+## Load test
+
+`go run ./cmd/riftload -rooms 60 -players 16 -seconds 10` runs full 8v8 rooms of bots in one process (in-memory pipes, real 60 Hz) and reports from the same recorder riftd serves at `/debug/metrics`. Bots predict, interpolate and fire at the nearest visible enemy.
+
+Measured on a 12-core laptop (Apple silicon), 60 rooms x 16 bots, 10 s:
+
+| Metric | Value |
+|---|---|
+| Ticks | 3,594/s (60 rooms at 60 Hz) |
+| Tick time | mean 39 us, p50 <= 100 us, p99 <= 250 us, max 14 ms (one GC/scheduler outlier) against a 16.7 ms budget |
+| Snapshot bandwidth | 4.4 KB/s per player, 152 B per snapshot on average |
+| One 8v8 tick (`BenchmarkRoomTick16`) | about 16 us, 235 allocations |
+
+At 4.4 KB/s per player an 8v8 match sends about 0.25 GB per hour, under the 0.35 GB/h assumed in the cost estimate below.
+
 ## Phases
 
 1. **Spec + repo** (this README).
