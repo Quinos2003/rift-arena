@@ -1,0 +1,360 @@
+import {
+  decodeMatchEnd,
+  decodeQueue,
+  decodeTimestamp,
+  decodeWelcome,
+  encodeHello,
+  encodePing,
+  EV_KILL,
+  EV_SHOT,
+  FLAG_ALIVE,
+  MSG_MATCH_END,
+  MSG_PONG,
+  MSG_QUEUE,
+  MSG_SNAPSHOT,
+  MSG_WELCOME,
+  msgType,
+} from "./protocol";
+import type { RosterEntry } from "./protocol";
+import { Predictor } from "./predict";
+import {
+  aimFromAngle,
+  angleFromAim,
+  BTN_DOWN,
+  BTN_FIRE,
+  BTN_LEFT,
+  BTN_RIGHT,
+  BTN_UP,
+  MAX_HP,
+  PLAYER_RADIUS,
+  SUB_PX,
+  TICK_RATE,
+} from "./sim";
+
+const TEAM_COLORS = ["#4cc2ff", "#ff7a59"];
+const STEP = 1 / TICK_RATE;
+
+const canvas = document.getElementById("game") as HTMLCanvasElement;
+const ctx = canvas.getContext("2d")!;
+const panel = document.getElementById("panel")!;
+const statusEl = document.getElementById("status")!;
+const nameEl = document.getElementById("name") as HTMLInputElement;
+const playBtn = document.getElementById("play") as HTMLButtonElement;
+
+nameEl.value = localStorage.getItem("rift.name") ?? "";
+// Per-tab identity so two tabs on one machine are two players.
+let token = sessionStorage.getItem("rift.token");
+if (!token) {
+  token = crypto.randomUUID();
+  sessionStorage.setItem("rift.token", token);
+}
+
+let ws: WebSocket | undefined;
+let pred: Predictor | undefined;
+let roster = new Map<number, RosterEntry>();
+let rtt = 0;
+let pingTimer = 0;
+
+interface Tracer {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  team: number;
+  until: number;
+}
+interface Feed {
+  text: string;
+  until: number;
+}
+let tracers: Tracer[] = [];
+let feed: Feed[] = [];
+
+const keys = new Set<string>();
+let mouse = { x: 0, y: 0 };
+let firing = false;
+
+addEventListener("keydown", (e) => keys.add(e.code));
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("blur", () => {
+  keys.clear();
+  firing = false;
+});
+canvas.addEventListener("mousemove", (e) => (mouse = { x: e.offsetX, y: e.offsetY }));
+canvas.addEventListener("mousedown", (e) => e.button === 0 && (firing = true));
+addEventListener("mouseup", (e) => e.button === 0 && (firing = false));
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+function setStatus(s: string) {
+  statusEl.textContent = s;
+}
+
+function showPanel(show: boolean) {
+  panel.classList.toggle("hidden", !show);
+}
+
+function connect() {
+  const name = nameEl.value.trim() || "player";
+  localStorage.setItem("rift.name", name);
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  playBtn.disabled = true;
+  setStatus("Connecting...");
+  ws.onopen = () => {
+    ws!.send(encodeHello(name, token!));
+    setStatus("Searching for a match...");
+    pingTimer = window.setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send(encodePing(Math.floor(performance.now()))), 1000);
+  };
+  ws.onmessage = (ev) => onMessage(new Uint8Array(ev.data as ArrayBuffer));
+  ws.onclose = () => {
+    clearInterval(pingTimer);
+    playBtn.disabled = false;
+    if (pred && !panel.classList.contains("hidden")) return; // match-end screen is showing
+    if (pred) {
+      setStatus("Disconnected.");
+      showPanel(true);
+    } else {
+      setStatus("Disconnected. Is riftd running?");
+    }
+    pred = undefined;
+  };
+}
+
+function onMessage(b: Uint8Array) {
+  switch (msgType(b)) {
+    case MSG_QUEUE: {
+      const q = decodeQueue(b);
+      setStatus(`In queue: ${q.waiting} waiting, ${q.needed} needed. Rating window ±${q.window}`);
+      break;
+    }
+    case MSG_WELCOME: {
+      const w = decodeWelcome(b);
+      pred = new Predictor(w);
+      roster = new Map(w.roster.map((r) => [r.id, r]));
+      tracers = [];
+      feed = [];
+      showPanel(false);
+      break;
+    }
+    case MSG_SNAPSHOT:
+      pred?.handleSnapshot(b, performance.now());
+      break;
+    case MSG_PONG:
+      rtt = performance.now() - decodeTimestamp(b);
+      break;
+    case MSG_MATCH_END: {
+      const m = decodeMatchEnd(b);
+      const mine = pred?.team ?? 0;
+      const result = m.winner === -1 ? "Draw" : m.winner === mine ? "Victory" : "Defeat";
+      const delta = m.ratingAfter - m.ratingBefore;
+      setStatus(
+        `${result} ${m.score[0]} : ${m.score[1]}. Rating ${m.ratingBefore} -> ${m.ratingAfter} (${delta >= 0 ? "+" : ""}${delta}, RD ${m.rd})`,
+      );
+      playBtn.textContent = "Play again";
+      showPanel(true);
+      break;
+    }
+  }
+}
+
+playBtn.onclick = connect;
+nameEl.addEventListener("keydown", (e) => e.key === "Enter" && connect());
+
+// --- view transform -------------------------------------------------------
+
+let scale = 1;
+let originX = 0;
+let originY = 0;
+
+function layout() {
+  canvas.width = innerWidth * devicePixelRatio;
+  canvas.height = innerHeight * devicePixelRatio;
+  canvas.style.width = `${innerWidth}px`;
+  canvas.style.height = `${innerHeight}px`;
+}
+addEventListener("resize", layout);
+layout();
+
+function fit() {
+  const aw = pred ? pred.arena.width : 2000 * SUB_PX;
+  const ah = pred ? pred.arena.height : 1200 * SUB_PX;
+  scale = Math.min(canvas.width / aw, (canvas.height - 40 * devicePixelRatio) / ah) * 0.97;
+  originX = (canvas.width - aw * scale) / 2;
+  originY = (canvas.height - ah * scale) / 2 + 16 * devicePixelRatio;
+}
+
+const sx = (x: number) => originX + x * scale;
+const sy = (y: number) => originY + y * scale;
+
+function mouseWorld() {
+  return { x: (mouse.x * devicePixelRatio - originX) / scale, y: (mouse.y * devicePixelRatio - originY) / scale };
+}
+
+// --- simulation loop -----------------------------------------------------
+
+function sampleButtons(): number {
+  let b = 0;
+  if (keys.has("KeyW") || keys.has("ArrowUp")) b |= BTN_UP;
+  if (keys.has("KeyS") || keys.has("ArrowDown")) b |= BTN_DOWN;
+  if (keys.has("KeyA") || keys.has("ArrowLeft")) b |= BTN_LEFT;
+  if (keys.has("KeyD") || keys.has("ArrowRight")) b |= BTN_RIGHT;
+  if (firing) b |= BTN_FIRE;
+  return b;
+}
+
+let last = performance.now();
+let acc = 0;
+
+function frame(now: number) {
+  const dt = Math.min(0.25, (now - last) / 1000);
+  last = now;
+  fit();
+  if (pred && pred.latest) {
+    pred.advance(dt);
+    acc += dt;
+    while (acc >= STEP) {
+      acc -= STEP;
+      const m = mouseWorld();
+      const aim = aimFromAngle(Math.atan2(m.y - pred.pos.y, m.x - pred.pos.x));
+      pred.step(sampleButtons(), aim);
+      if (ws?.readyState === WebSocket.OPEN) ws.send(pred.inputPacket());
+    }
+    pred.decaySmoothing(dt);
+    consumeEvents(now);
+  }
+  draw(now);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function nameOf(id: number) {
+  return roster.get(id)?.name ?? `#${id}`;
+}
+
+function consumeEvents(now: number) {
+  if (!pred) return;
+  for (const e of pred.events) {
+    if (e.kind === EV_SHOT) {
+      tracers.push({ x1: e.from.x, y1: e.from.y, x2: e.to.x, y2: e.to.y, team: roster.get(e.a)?.team ?? 0, until: now + 120 });
+    } else if (e.kind === EV_KILL) {
+      feed.push({ text: `${nameOf(e.a)}  >  ${nameOf(e.b)}`, until: now + 4000 });
+    }
+  }
+  pred.events = [];
+  tracers = tracers.filter((t) => t.until > now);
+  feed = feed.filter((f) => f.until > now).slice(-5);
+}
+
+// --- rendering ------------------------------------------------------------
+
+function drawPlayer(x: number, y: number, aim: number, team: number, hp: number, name: string, self: boolean, alive: boolean) {
+  const r = PLAYER_RADIUS * scale;
+  ctx.globalAlpha = alive ? 1 : 0.25;
+  ctx.fillStyle = TEAM_COLORS[team];
+  ctx.beginPath();
+  ctx.arc(sx(x), sy(y), r, 0, Math.PI * 2);
+  ctx.fill();
+  if (self) {
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.stroke();
+  }
+  const a = angleFromAim(aim);
+  ctx.strokeStyle = "#e6edf3";
+  ctx.lineWidth = 3 * devicePixelRatio;
+  ctx.beginPath();
+  ctx.moveTo(sx(x), sy(y));
+  ctx.lineTo(sx(x) + Math.cos(a) * r * 1.6, sy(y) + Math.sin(a) * r * 1.6);
+  ctx.stroke();
+  if (alive) {
+    const w = r * 2;
+    ctx.fillStyle = "#21262d";
+    ctx.fillRect(sx(x) - r, sy(y) - r - 10 * devicePixelRatio, w, 4 * devicePixelRatio);
+    ctx.fillStyle = hp > 40 ? "#3fb950" : "#f85149";
+    ctx.fillRect(sx(x) - r, sy(y) - r - 10 * devicePixelRatio, (w * hp) / MAX_HP, 4 * devicePixelRatio);
+  }
+  ctx.fillStyle = "#8b949e";
+  ctx.font = `${11 * devicePixelRatio}px system-ui`;
+  ctx.textAlign = "center";
+  ctx.fillText(name, sx(x), sy(y) + r + 14 * devicePixelRatio);
+  ctx.globalAlpha = 1;
+}
+
+function draw(now: number) {
+  ctx.fillStyle = "#0d1117";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!pred) return;
+  const a = pred.arena;
+  ctx.fillStyle = "#11161d";
+  ctx.fillRect(sx(0), sy(0), a.width * scale, a.height * scale);
+  ctx.strokeStyle = "#30363d";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(sx(0), sy(0), a.width * scale, a.height * scale);
+  ctx.fillStyle = "#30363d";
+  for (const w of a.walls) ctx.fillRect(sx(w.x), sy(w.y), w.w * scale, w.h * scale);
+
+  const snap = pred.latest;
+  if (!snap) return;
+  const rt = pred.renderTime();
+  for (const e of snap.entities) {
+    if (e.id === pred.self) continue;
+    const ip = pred.interpolated(e.id, rt);
+    if (!ip) continue;
+    drawPlayer(ip.pos.x, ip.pos.y, e.aim, e.team, e.hp, nameOf(e.id), false, ip.alive);
+  }
+  const me = snap.entities.find((e) => e.id === pred!.self);
+  if (me) {
+    const m = mouseWorld();
+    const aim = aimFromAngle(Math.atan2(m.y - pred.pos.y, m.x - pred.pos.x));
+    drawPlayer(pred.pos.x + pred.smoothing.x, pred.pos.y + pred.smoothing.y, aim, me.team, me.hp, nameOf(me.id), true, pred.alive);
+  }
+
+  for (const t of tracers) {
+    ctx.strokeStyle = TEAM_COLORS[t.team];
+    ctx.globalAlpha = Math.max(0, (t.until - now) / 120);
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.beginPath();
+    ctx.moveTo(sx(t.x1), sy(t.y1));
+    ctx.lineTo(sx(t.x2), sy(t.y2));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // HUD
+  const dpr = devicePixelRatio;
+  const secs = Math.ceil(snap.ticksLeft / TICK_RATE);
+  const clock = `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
+  ctx.font = `bold ${18 * dpr}px system-ui`;
+  ctx.textAlign = "center";
+  ctx.fillStyle = TEAM_COLORS[0];
+  ctx.fillText(String(snap.score[0]), canvas.width / 2 - 60 * dpr, 24 * dpr);
+  ctx.fillStyle = "#e6edf3";
+  ctx.fillText(clock, canvas.width / 2, 24 * dpr);
+  ctx.fillStyle = TEAM_COLORS[1];
+  ctx.fillText(String(snap.score[1]), canvas.width / 2 + 60 * dpr, 24 * dpr);
+
+  ctx.font = `${12 * dpr}px system-ui`;
+  ctx.textAlign = "right";
+  feed.forEach((f, i) => {
+    ctx.fillStyle = "#e6edf3";
+    ctx.fillText(f.text, canvas.width - 12 * dpr, (24 + i * 16) * dpr);
+  });
+
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#8b949e";
+  const stats = [
+    `rtt ${rtt.toFixed(0)} ms`,
+    `interp ${((pred.interpDelay / TICK_RATE) * 1000).toFixed(0)} ms`,
+    `pending ${pred.pendingCount}`,
+    `snap ${pred.lastSnapshotBytes} B`,
+    `mispredict ${pred.mispredictions}`,
+  ];
+  ctx.fillText(stats.join("   "), 12 * dpr, canvas.height - 10 * dpr);
+  if (me && (me.flags & FLAG_ALIVE) === 0) {
+    ctx.textAlign = "center";
+    ctx.font = `bold ${22 * dpr}px system-ui`;
+    ctx.fillStyle = "#f85149";
+    ctx.fillText("Respawning...", canvas.width / 2, canvas.height / 2);
+  }
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rift Arena</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0d1117; color: #e6edf3; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+      canvas { display: block; margin: 0 auto; cursor: crosshair; }
+      #panel { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+      #panel .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 24px 28px; min-width: 300px; text-align: center; }
+      #panel h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: 1px; }
+      #panel p { color: #8b949e; margin: 6px 0 16px; }
+      #panel input { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; padding: 8px; width: 180px; }
+      #panel button { background: #238636; color: white; border: 0; border-radius: 4px; padding: 8px 16px; margin-left: 6px; cursor: pointer; }
+      #status { margin-top: 14px; color: #8b949e; min-height: 1.4em; }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="panel">
+      <div class="card">
+        <h1>RIFT ARENA</h1>
+        <p>WASD to move, mouse to aim, click to fire.</p>
+        <input id="name" maxlength="16" placeholder="callsign" />
+        <button id="play">Find match</button>
+        <div id="status"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

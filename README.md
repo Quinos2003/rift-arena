@@ -45,7 +45,7 @@ Input { seq u32, buttons u8 (up, down, left, right, fire), aim u16 (angle * 6553
 ```
 
 - `seq` increases by one per client step.
-- The client sends every unacknowledged input (up to 16) in each packet, so a dropped packet is repaired by the next one.
+- The client sends every unacknowledged input (up to 32) in each packet, so a dropped packet is repaired by the next one.
 - The server keeps a per-player input queue and applies **each input exactly once, in `seq` order, as one movement step**. If a player's queue is empty in a tick, that player does not move; the client never predicted that step either, so prediction stays exact. If the queue backs up (burst after a stall) the server drains up to 2 inputs per tick; the queue is capped at 32 to bound speed-hack gain.
 - `viewTick` + `viewFrac/256` is the server time of the world the player was looking at when they pressed fire. It drives lag compensation.
 
@@ -67,7 +67,7 @@ Input { seq u32, buttons u8 (up, down, left, right, fire), aim u16 (angle * 6553
 
 ### Entity interpolation
 
-Remote players are rendered 100 ms (6 ticks, about 3 snapshots at 30 Hz) behind the newest snapshot. The client interpolates linearly between the two snapshots that bracket render time. Interpolation delay adapts to observed jitter within 60 to 200 ms. The render time is what the client reports as `viewTick/viewFrac`.
+Remote players are rendered 100 ms (6 ticks, about 3 snapshots at 30 Hz) behind the newest snapshot. The client interpolates linearly between the two snapshots that bracket render time. Interpolation delay adapts to observed snapshot jitter between 4 and 12 ticks (67 to 200 ms). The render time is what the client reports as `viewTick/viewFrac`.
 
 ### Lag-compensated hit detection (rewind)
 
@@ -122,29 +122,36 @@ Go server, hexagonal:
 
 ```
 server/
-  cmd/riftd/                 composition root: flags, wiring, HTTP server
+  cmd/riftd/                 composition root: flags, wiring, HTTP server, `verify` command
   internal/core/
-    domain/                  world, movement, collision, hitscan, history (rewind),
-                             snapshot + delta, glicko2, replay log, wire protocol
+    domain/                  world, movement, collision, hitscan, rewind history,
+                             snapshot model, glicko2, replay log, seeded RNG
+    domain/wire/             binary protocol and delta snapshot codec
     ports/                   Transport, Conn, RatingStore, ReplayStore, Clock
     service/
-      game/                  room: tick loop, input queues, snapshots, acks, lag comp
-      matchmaking/           rating-ordered queue, team balancing, rating updates
-      replay/                replay runner and verifier
+      game/                  room: tick loop, input queues, acks, delta snapshots, replay recording
+      lobby/                 handshake, queue loop, match lifecycle, rating + replay persistence
+      matchmaking/           rating-window queue, snake-draft balancing, team Glicko-2 updates
+      replay/                replay runner and hash-checkpoint verifier
       predict/               reference client: prediction, reconciliation, interpolation
   internal/adapters/
-    inbound/ws/              WebSocket transport
-    inbound/memnet/          in-memory transport for tests
-    inbound/netcond/         latency / jitter / loss conditioner
+    inbound/ws/              WebSocket transport (flushes on close)
+    inbound/memnet/          in-memory transport for tests and bots
+    inbound/netcond/         latency / jitter / loss conditioner (Conn and Transport decorators)
     outbound/memstore/       in-memory rating store
     outbound/filereplay/     JSON replay files on disk
+    outbound/sysclock/       wall clock
+  internal/archtest/         enforces the layering rules below
+  internal/integration/      end-to-end tests: room + codec + reference client over the conditioner
 client/                      Vite + TypeScript + Canvas 2D
-  src/protocol.ts            codec (mirror of the Go wire format)
-  src/sim.ts                 integer movement + collision (mirror of Go)
-  src/predict.ts             prediction + reconciliation
-  src/interp.ts              snapshot buffer + interpolation
-  src/main.ts                input, render, HUD
+  src/sim.ts                 integer movement + collision (mirror of Go, golden-tested)
+  src/protocol.ts            codec (mirror of Go, golden-tested against Go bytes)
+  src/predict.ts             prediction, reconciliation, adaptive interpolation
+  src/main.ts                input, fixed-step loop, render, HUD
+  scripts/smoke.ts           headless two-bot smoke test over a real WebSocket
 ```
+
+Layering (checked by `internal/archtest`): `domain` imports only the standard library and itself; `ports` adds `domain`; `service` adds `ports`. Core never imports `net`, `os`, `database/sql` or `math/rand`.
 
 ## Phases
 
@@ -175,16 +182,37 @@ client/                      Vite + TypeScript + Canvas 2D
 | Volume for replays / ratings | 3 GB | ₹40 |
 | Egress (India region priced higher than NA/EU) | see below | usage |
 
-Egress estimate: an 8v8 match is 16 players at 30 snapshots/s at about 200 bytes each, around 96 KB/s or 0.35 GB per match-hour. At roughly $0.12/GB that is about ₹3.6 per match-hour. A hobby load of 200 match-hours a month is about ₹720.
+Egress estimate: an 8v8 match is 16 players at 30 snapshots/s at a conservative 200 bytes each (measured: 254 B full, about 50 B delta for 16 moving players), around 96 KB/s or 0.35 GB per match-hour. At roughly $0.12/GB that is about ₹3.6 per match-hour. A hobby load of 200 match-hours a month is about ₹720.
 
 Total for a small always-on deployment: roughly **₹1,200 to ₹2,000 per month**. A dedicated `performance-1x` CPU for a busy server moves the compute line to about ₹2,700.
 
 ## Local development
 
+Requirements: Go 1.25 or newer (matches the `go 1.25` directive in `server/go.mod`), Node 22 or newer.
+
 ```
+# build the client once
 cd client && npm install && npm run build
-cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1
-# open http://localhost:8080 in two tabs
+
+# run the server, serving the built client; 1v1 allowed and no fill wait for local play
+cd ../server && go run ./cmd/riftd -static ../client/dist -min-team 1 -fill-wait 0
+# open http://localhost:8080 in two separate browser windows (side by side:
+# a background tab pauses requestAnimationFrame and stops sending input)
+```
+
+The server binds to `127.0.0.1:8080` by default; pass `-addr :8080` to accept connections from other machines.
+
+Useful flags: `-arena open` (wall-free map), `-net-latency 60ms -net-jitter 15ms -net-loss 0.03` (condition every connection), `-replays DIR`.
+
+Client hot reload: run riftd as above, then `cd client && npm run dev` and open http://localhost:5173 (the dev server proxies `/ws`).
+
+Tests and checks:
+
+```
+cd server && go vet ./... && go test -race ./...
+cd client && npm test && npm run build
+RIFT_URL=ws://localhost:8080/ws npm run smoke     # two headless bots against a running riftd
+go run ./cmd/riftd verify data/replays/*.replay.json
 ```
 
 ## License
