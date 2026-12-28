@@ -21,6 +21,8 @@ const (
 	readLimit = 4 << 10
 	sendQueue = 256
 	recvQueue = 256
+
+	flushTimeout = 2 * time.Second
 )
 
 // Server is an http.Handler that upgrades requests and hands the resulting
@@ -91,6 +93,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		in:     make(chan []byte, recvQueue),
 		remote: host,
 		bucket: tokenBucket{rate: s.MsgRate, burst: s.MsgBurst, tokens: s.MsgBurst, last: time.Now()},
+		quit:   make(chan struct{}),
 		ctx:    ctx,
 		cancel: cancel,
 	}
@@ -112,6 +115,7 @@ type conn struct {
 	wc     *websocket.Conn
 	out    chan []byte
 	in     chan []byte
+	quit   chan struct{}
 	ctx    context.Context
 	cancel context.CancelFunc
 	once   sync.Once
@@ -126,6 +130,11 @@ func (c *conn) Recv() <-chan []byte { return c.in }
 // Send never blocks: if the socket is backed up the message is dropped,
 // matching datagram semantics.
 func (c *conn) Send(msg []byte) error {
+	select {
+	case <-c.quit:
+		return ports.ErrClosed
+	default:
+	}
 	if c.ctx.Err() != nil {
 		return ports.ErrClosed
 	}
@@ -136,17 +145,16 @@ func (c *conn) Send(msg []byte) error {
 	return nil
 }
 
+// Close flushes queued messages (bounded by flushTimeout) and then performs
+// the close handshake, so a final message such as MatchEnd is delivered.
 func (c *conn) Close() error {
-	c.once.Do(func() {
-		c.cancel()
-		_ = c.wc.Close(websocket.StatusNormalClosure, "")
-	})
+	c.once.Do(func() { close(c.quit) })
 	return nil
 }
 
 func (c *conn) readLoop() {
 	defer close(c.in)
-	defer c.Close()
+	defer c.cancel()
 	for {
 		typ, b, err := c.wc.Read(c.ctx)
 		if err != nil {
@@ -171,10 +179,15 @@ func (c *conn) writeLoop() {
 	for {
 		select {
 		case <-c.ctx.Done():
+			c.wc.CloseNow()
+			return
+		case <-c.quit:
+			c.flush()
 			return
 		case b := <-c.out:
 			if err := c.wc.Write(c.ctx, websocket.MessageBinary, b); err != nil {
-				c.Close()
+				c.cancel()
+				c.wc.CloseNow()
 				return
 			}
 		}
@@ -199,4 +212,23 @@ func (b *tokenBucket) take(now time.Time) bool {
 	}
 	b.tokens--
 	return true
+}
+
+func (c *conn) flush() {
+	ctx, cancel := context.WithTimeout(c.ctx, flushTimeout)
+	defer cancel()
+	for {
+		select {
+		case b := <-c.out:
+			if err := c.wc.Write(ctx, websocket.MessageBinary, b); err != nil {
+				c.cancel()
+				c.wc.CloseNow()
+				return
+			}
+		default:
+			_ = c.wc.Close(websocket.StatusNormalClosure, "")
+			c.cancel()
+			return
+		}
+	}
 }

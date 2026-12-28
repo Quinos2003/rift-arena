@@ -105,3 +105,33 @@ func TestFloodingClientIsDisconnected(t *testing.T) {
 		t.Fatalf("limiter let %d messages through with burst 5", got)
 	}
 }
+
+func TestCloseFlushesQueuedMessages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	srv := NewServer(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	cli, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(hs.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.CloseNow()
+	sc, err := srv.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		_ = sc.Send([]byte{byte(i)})
+	}
+	_ = sc.Close()
+	for i := 0; i < 10; i++ {
+		_, b, err := cli.Read(ctx)
+		if err != nil || b[0] != byte(i) {
+			t.Fatalf("message %d: %v %v", i, b, err)
+		}
+	}
+	if _, _, err := cli.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("want normal closure, got %v", err)
+	}
+}
