@@ -34,9 +34,16 @@ type Transport interface {
 // ErrNotFound is returned by stores when a record does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrExists is returned when creating a record whose id is taken.
+var ErrExists = errors.New("already exists")
+
 // ErrConflict is returned by Update when the record changed since it was
 // read (Version mismatch). Callers re-read and reapply.
 var ErrConflict = errors.New("concurrent update")
+
+// ErrRetryable wraps transient store failures (serialization failure,
+// deadlock, lock timeout) that are safe to retry from a fresh read.
+var ErrRetryable = errors.New("transient store failure")
 
 // AccountStore persists accounts. Update writes a only if the stored
 // Version equals a.Version, and bumps the stored Version.

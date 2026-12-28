@@ -20,6 +20,7 @@ import (
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/inbound/ws"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/filereplay"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/memstore"
+	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/pgstore"
 	"github.com/Quinos2003/rift-arena/server/internal/adapters/outbound/sysclock"
 	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
 	"github.com/Quinos2003/rift-arena/server/internal/core/service/lobby"
@@ -62,6 +63,19 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	// The DSN comes from the environment so credentials stay out of argv.
+	var accounts ports.AccountStore = memstore.NewAccounts()
+	if dsn := os.Getenv("RIFT_PG_DSN"); dsn != "" {
+		pg, err := pgstore.Open(ctx, dsn)
+		if err != nil {
+			return err
+		}
+		defer pg.Close()
+		accounts = pg
+		log.Info("accounts in postgres")
+	} else {
+		log.Warn("RIFT_PG_DSN not set: accounts are in memory and lost on restart")
+	}
 	wsrv := ws.NewServer(ctx, log, splitList(*origins))
 	wsrv.MaxConns = *maxConns
 	var transport ports.Transport = wsrv
@@ -78,7 +92,7 @@ func serve(args []string) error {
 	cfg.Matchmaking.FillWait = *fillWait
 	lb := lobby.New(cfg, lobby.Deps{
 		Transport: transport,
-		Accounts:  memstore.NewAccounts(),
+		Accounts:  accounts,
 		Entropy:   rand.Reader,
 		Replays:   store,
 		Clock:     sysclock.Clock{},

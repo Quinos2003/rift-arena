@@ -289,7 +289,8 @@ func (l *Lobby) updateAccount(ctx context.Context, id string, change func(*domai
 		}
 		change(&a)
 		err = l.deps.Accounts.Update(ctx, a)
-		if !errors.Is(err, ports.ErrConflict) || attempt == 4 {
+		retry := errors.Is(err, ports.ErrConflict) || errors.Is(err, ports.ErrRetryable)
+		if !retry || attempt == 4 {
 			return err
 		}
 	}
