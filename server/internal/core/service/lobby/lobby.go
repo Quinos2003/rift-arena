@@ -1,0 +1,259 @@
+// Package lobby accepts connections, runs the handshake, feeds the
+// matchmaker and owns the lifecycle of every match: start the room, rate
+// the result, store the replay, tell the players.
+package lobby
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Quinos2003/rift-arena/server/internal/core/domain"
+	"github.com/Quinos2003/rift-arena/server/internal/core/domain/wire"
+	"github.com/Quinos2003/rift-arena/server/internal/core/ports"
+	"github.com/Quinos2003/rift-arena/server/internal/core/service/game"
+	"github.com/Quinos2003/rift-arena/server/internal/core/service/matchmaking"
+)
+
+var tokenRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+
+// Config tunes the lobby.
+type Config struct {
+	Matchmaking  matchmaking.Config
+	Game         game.Config
+	ArenaID      string
+	HelloTimeout time.Duration
+	QueueTick    time.Duration
+}
+
+// DefaultConfig is the production default.
+func DefaultConfig() Config {
+	return Config{
+		Matchmaking:  matchmaking.DefaultConfig(),
+		Game:         game.DefaultConfig(),
+		ArenaID:      "foundry",
+		HelloTimeout: 5 * time.Second,
+		QueueTick:    250 * time.Millisecond,
+	}
+}
+
+// Deps are the ports the lobby drives.
+type Deps struct {
+	Transport ports.Transport
+	Ratings   ports.RatingStore
+	Replays   ports.ReplayStore
+	Clock     ports.Clock
+	Log       *slog.Logger
+}
+
+// Lobby is the server's front door.
+type Lobby struct {
+	cfg     Config
+	deps    Deps
+	mm      *matchmaking.Matchmaker
+	joins   chan *matchmaking.Ticket
+	matches int
+	wg      sync.WaitGroup
+}
+
+// New creates a lobby.
+func New(cfg Config, deps Deps) *Lobby {
+	return &Lobby{cfg: cfg, deps: deps, mm: matchmaking.New(cfg.Matchmaking, deps.Clock), joins: make(chan *matchmaking.Ticket, 64)}
+}
+
+// Run serves until ctx ends, then waits for running matches to finish.
+func (l *Lobby) Run(ctx context.Context) error {
+	if domain.ArenaByID(l.cfg.ArenaID) == nil {
+		return fmt.Errorf("lobby: unknown arena %q", l.cfg.ArenaID)
+	}
+	go l.acceptLoop(ctx)
+	t := l.deps.Clock.NewTicker(l.cfg.QueueTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			for _, tk := range l.mm.Tickets() {
+				_ = tk.Conn.Close()
+			}
+			l.wg.Wait()
+			return nil
+		case tk := <-l.joins:
+			l.mm.Enqueue(tk)
+			l.deps.Log.Info("queued", "name", tk.Name, "rating", int(tk.Rating.R), "queue", len(l.mm.Tickets()))
+			l.sendStatus()
+		case <-t.C():
+			l.prune()
+			for _, p := range l.mm.Match() {
+				l.start(ctx, p)
+			}
+			l.sendStatus()
+		}
+	}
+}
+
+func (l *Lobby) acceptLoop(ctx context.Context) {
+	for {
+		c, err := l.deps.Transport.Accept(ctx)
+		if err != nil {
+			return
+		}
+		go l.handshake(ctx, c)
+	}
+}
+
+func sanitizeName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(s))
+	if r := []rune(s); len(r) > 16 {
+		s = string(r[:16])
+	}
+	if s == "" {
+		return "player"
+	}
+	return s
+}
+
+func (l *Lobby) handshake(ctx context.Context, c ports.Conn) {
+	timer := time.NewTimer(l.cfg.HelloTimeout)
+	defer timer.Stop()
+	var b []byte
+	select {
+	case msg, ok := <-c.Recv():
+		if !ok {
+			return
+		}
+		b = msg
+	case <-timer.C:
+		_ = c.Close()
+		return
+	case <-ctx.Done():
+		_ = c.Close()
+		return
+	}
+	h, err := wire.DecodeHello(b)
+	if err != nil || h.Version != wire.Version || !tokenRe.MatchString(h.Token) {
+		l.deps.Log.Warn("bad hello", "conn", c.ID(), "err", err, "version", h.Version)
+		_ = c.Close()
+		return
+	}
+	r, ok, err := l.deps.Ratings.Get(ctx, h.Token)
+	if err != nil {
+		l.deps.Log.Error("rating lookup", "err", err)
+		_ = c.Close()
+		return
+	}
+	if !ok {
+		r = domain.NewRating()
+	}
+	select {
+	case l.joins <- &matchmaking.Ticket{Token: h.Token, Name: sanitizeName(h.Name), Rating: r, Conn: c}:
+	case <-ctx.Done():
+		_ = c.Close()
+	}
+}
+
+// prune drops queued players whose connection closed and answers pings.
+func (l *Lobby) prune() {
+	for _, tk := range append([]*matchmaking.Ticket(nil), l.mm.Tickets()...) {
+	drain:
+		for {
+			select {
+			case b, ok := <-tk.Conn.Recv():
+				if !ok {
+					l.mm.Remove(tk.Token)
+					break drain
+				}
+				if wire.Type(b) == wire.MsgPing {
+					if ts, err := wire.DecodeTimestamp(b); err == nil {
+						_ = tk.Conn.Send(wire.EncodePong(ts))
+					}
+				}
+			default:
+				break drain
+			}
+		}
+	}
+}
+
+func (l *Lobby) sendStatus() {
+	tks := l.mm.Tickets()
+	for _, tk := range tks {
+		_ = tk.Conn.Send(wire.EncodeQueue(wire.Queue{
+			Waiting: uint16(len(tks)),
+			Needed:  uint16(2 * l.cfg.Matchmaking.MinTeam),
+			Window:  uint16(math.Round(l.mm.Window(tk))),
+		}))
+	}
+}
+
+func (l *Lobby) start(ctx context.Context, p matchmaking.Plan) {
+	l.matches++
+	now := l.deps.Clock.Now()
+	id := fmt.Sprintf("m%d-%d", now.Unix(), l.matches)
+	seed := uint64(now.UnixNano()) ^ uint64(l.matches)<<32
+	var seats []game.Seat
+	ratings := map[string]domain.Rating{}
+	next := uint16(1)
+	for team, ts := range p.Teams {
+		for _, tk := range ts {
+			seats = append(seats, game.Seat{ID: next, Team: uint8(team), Name: tk.Name, Token: tk.Token, Conn: tk.Conn})
+			ratings[tk.Token] = tk.Rating
+			next++
+		}
+	}
+	l.deps.Log.Info("match start", "match", id, "players", len(seats), "arena", l.cfg.ArenaID)
+	room := game.NewRoom(id, domain.ArenaByID(l.cfg.ArenaID), seats, seed, l.cfg.Game)
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		res := room.Run(ctx, l.deps.Clock)
+		l.finish(context.WithoutCancel(ctx), res, ratings, ctx.Err() == nil)
+	}()
+}
+
+// finish rates the match, stores the replay and tells every player.
+func (l *Lobby) finish(ctx context.Context, res game.Result, before map[string]domain.Rating, rated bool) {
+	after := map[string]domain.Rating{}
+	if rated {
+		var teams [2][]domain.Rating
+		var tokens [2][]string
+		for _, p := range res.Players {
+			teams[p.Team] = append(teams[p.Team], before[p.Token])
+			tokens[p.Team] = append(tokens[p.Team], p.Token)
+		}
+		out := matchmaking.RateMatch(teams, res.Winner)
+		for side := range out {
+			for i, r := range out[side] {
+				after[tokens[side][i]] = r
+				if err := l.deps.Ratings.Put(ctx, tokens[side][i], r); err != nil {
+					l.deps.Log.Error("rating store", "err", err)
+				}
+			}
+		}
+	}
+	if _, err := l.deps.Replays.Save(ctx, res.Replay); err != nil {
+		l.deps.Log.Error("replay store", "match", res.MatchID, "err", err)
+	}
+	for _, p := range res.Players {
+		b, a := before[p.Token], before[p.Token]
+		if r, ok := after[p.Token]; ok {
+			a = r
+		}
+		_ = p.Conn.Send(wire.EncodeMatchEnd(wire.MatchEnd{
+			Winner: res.Winner, Score: res.Score,
+			RatingBefore: int32(math.Round(b.R)), RatingAfter: int32(math.Round(a.R)), RD: uint16(math.Round(a.RD)),
+		}))
+		_ = p.Conn.Close()
+	}
+	l.deps.Log.Info("match end", "match", res.MatchID, "winner", res.Winner, "score", res.Score,
+		"ticks", res.Replay.FinalTick, "early", res.EndedEarly, "rated", rated)
+}
