@@ -66,12 +66,7 @@ func TestInputOrderInSliceDoesNotMatter(t *testing.T) {
 	}
 }
 
-func openArena() *Arena {
-	return &Arena{
-		ID: "open", Width: px(2000), Height: px(1200),
-		Spawns: [2][]Vec{{{X: px(100), Y: px(600)}}, {{X: px(700), Y: px(600)}}},
-	}
-}
+func openArena() *Arena { return OpenArena() }
 
 func TestKillScoresAndRespawns(t *testing.T) {
 	w := NewWorld(openArena(), twoPlayerRoster(), 3)
