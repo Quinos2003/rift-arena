@@ -8,7 +8,7 @@ import (
 )
 
 // Version is bumped on any incompatible change to the wire format.
-const Version = 1
+const Version = 2
 
 // Message types (first byte of every message).
 const (
@@ -20,6 +20,18 @@ const (
 	MsgMatchEnd uint8 = 0x06
 	MsgPing     uint8 = 0x07
 	MsgPong     uint8 = 0x08
+	MsgAccount  uint8 = 0x09
+	MsgReject   uint8 = 0x0A
+)
+
+// Reject codes. The client maps each to a fixed message; the server never
+// sends internal error text.
+const (
+	RejectVersion     uint8 = 1 // protocol version mismatch
+	RejectAuth        uint8 = 2 // unknown account or wrong secret
+	RejectRateLimited uint8 = 3 // too many registrations from this address
+	RejectFull        uint8 = 4 // account or connection capacity reached
+	RejectInternal    uint8 = 5 // server-side failure
 )
 
 // MaxInputsPerPacket bounds the redundant input window a client may send.
@@ -46,11 +58,13 @@ func expect(r *Reader, t uint8) error {
 	return nil
 }
 
-// Hello is the first client message.
+// Hello is the first client message. An empty AccountID asks the server to
+// register a new account; otherwise Secret authenticates it.
 type Hello struct {
-	Version uint8
-	Name    string
-	Token   string
+	Version   uint8
+	Name      string
+	AccountID string
+	Secret    string
 }
 
 func EncodeHello(m Hello) []byte {
@@ -58,7 +72,8 @@ func EncodeHello(m Hello) []byte {
 	w.U8(MsgHello)
 	w.U8(m.Version)
 	w.Str(m.Name)
-	w.Str(m.Token)
+	w.Str(m.AccountID)
+	w.Str(m.Secret)
 	return w.B
 }
 
@@ -67,7 +82,60 @@ func DecodeHello(b []byte) (Hello, error) {
 	if err := expect(&r, MsgHello); err != nil {
 		return Hello{}, err
 	}
-	m := Hello{Version: r.U8(), Name: r.Str(32), Token: r.Str(64)}
+	m := Hello{Version: r.U8(), Name: r.Str(32), AccountID: r.Str(32), Secret: r.Str(64)}
+	return m, r.Err
+}
+
+// Account tells a client who it is. Secret is set only right after
+// registration; the client must store it, the server keeps only a hash.
+type Account struct {
+	AccountID string
+	Secret    string
+	Rating    int32
+	RD        uint16
+	Games     uint32
+}
+
+func EncodeAccount(m Account) []byte {
+	w := Writer{}
+	w.U8(MsgAccount)
+	w.Str(m.AccountID)
+	w.Str(m.Secret)
+	w.Zz(int64(m.Rating))
+	w.U16(m.RD)
+	w.Uv(uint64(m.Games))
+	return w.B
+}
+
+func DecodeAccount(b []byte) (Account, error) {
+	r := Reader{B: b}
+	if err := expect(&r, MsgAccount); err != nil {
+		return Account{}, err
+	}
+	m := Account{AccountID: r.Str(32), Secret: r.Str(64), Rating: int32(r.Zz()), RD: r.U16(), Games: uint32(r.Uv())}
+	return m, r.Err
+}
+
+// Reject tells the client why the server is about to close the connection.
+type Reject struct {
+	Code       uint8
+	RetryAfter uint32 // seconds, 0 if not applicable
+}
+
+func EncodeReject(m Reject) []byte {
+	w := Writer{}
+	w.U8(MsgReject)
+	w.U8(m.Code)
+	w.U32(m.RetryAfter)
+	return w.B
+}
+
+func DecodeReject(b []byte) (Reject, error) {
+	r := Reader{B: b}
+	if err := expect(&r, MsgReject); err != nil {
+		return Reject{}, err
+	}
+	m := Reject{Code: r.U8(), RetryAfter: r.U32()}
 	return m, r.Err
 }
 

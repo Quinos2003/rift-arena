@@ -19,10 +19,11 @@ type pipe struct {
 // Conn is one end of an in-memory pipe. Sends never block; when the peer's
 // buffer is full the message is dropped, like a datagram.
 type Conn struct {
-	id  string
-	p   *pipe
-	in  chan []byte
-	out chan []byte
+	id   string
+	addr string
+	p    *pipe
+	in   chan []byte
+	out  chan []byte
 }
 
 var _ ports.Conn = (*Conn)(nil)
@@ -34,6 +35,14 @@ func Pipe(id string, buf int) (*Conn, *Conn) {
 }
 
 func (c *Conn) ID() string { return c.id }
+
+// RemoteAddr is the simulated peer IP (127.0.0.1 unless dialled with DialFrom).
+func (c *Conn) RemoteAddr() string {
+	if c.addr == "" {
+		return "127.0.0.1"
+	}
+	return c.addr
+}
 
 func (c *Conn) Send(msg []byte) error {
 	c.p.mu.Lock()
@@ -77,8 +86,12 @@ func NewListener(buf int) *Listener {
 }
 
 // Dial connects a new client and returns its end.
-func (l *Listener) Dial() *Conn {
+func (l *Listener) Dial() *Conn { return l.DialFrom("127.0.0.1") }
+
+// DialFrom connects a client that appears to come from ip.
+func (l *Listener) DialFrom(ip string) *Conn {
 	s, c := Pipe("mem"+strconv.FormatInt(l.n.Add(1), 10), l.buf)
+	s.addr = ip
 	l.conns <- s
 	return c
 }

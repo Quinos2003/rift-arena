@@ -31,10 +31,31 @@ type Transport interface {
 	Accept(ctx context.Context) (Conn, error)
 }
 
-// RatingStore persists Glicko-2 ratings keyed by player token.
-type RatingStore interface {
-	Get(ctx context.Context, token string) (domain.Rating, bool, error)
-	Put(ctx context.Context, token string, r domain.Rating) error
+// ErrNotFound is returned by stores when a record does not exist.
+var ErrNotFound = errors.New("not found")
+
+// ErrConflict is returned by Update when the record changed since it was
+// read (Version mismatch). Callers re-read and reapply.
+var ErrConflict = errors.New("concurrent update")
+
+// AccountStore persists accounts. Update writes a only if the stored
+// Version equals a.Version, and bumps the stored Version.
+type AccountStore interface {
+	Create(ctx context.Context, a domain.Account) error
+	Get(ctx context.Context, id string) (domain.Account, bool, error)
+	Update(ctx context.Context, a domain.Account) error
+	Count(ctx context.Context) (int, error)
+}
+
+// PeerAddressed is implemented by connections that know the peer's IP.
+type PeerAddressed interface {
+	RemoteAddr() string
+}
+
+// Entropy is a source of cryptographically secure random bytes
+// (crypto/rand.Reader in production, a fixed stream in tests).
+type Entropy interface {
+	Read(p []byte) (int, error)
 }
 
 // ReplayStore persists replays.

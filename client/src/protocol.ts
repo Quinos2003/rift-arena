@@ -2,7 +2,7 @@
 // produced by the Go codec (wire_golden.json) to keep both sides in step.
 import type { Arena } from "./sim";
 
-export const VERSION = 1;
+export const VERSION = 2;
 export const MSG_HELLO = 0x01;
 export const MSG_WELCOME = 0x02;
 export const MSG_INPUT = 0x03;
@@ -11,6 +11,14 @@ export const MSG_QUEUE = 0x05;
 export const MSG_MATCH_END = 0x06;
 export const MSG_PING = 0x07;
 export const MSG_PONG = 0x08;
+export const MSG_ACCOUNT = 0x09;
+export const MSG_REJECT = 0x0a;
+
+export const REJECT_VERSION = 1;
+export const REJECT_AUTH = 2;
+export const REJECT_RATE_LIMITED = 3;
+export const REJECT_FULL = 4;
+export const REJECT_INTERNAL = 5;
 export const MAX_INPUTS_PER_PACKET = 32;
 
 export const FLAG_ALIVE = 1;
@@ -195,13 +203,30 @@ export function msgType(b: Uint8Array): number {
   return b.length ? b[0] : 0;
 }
 
-export function encodeHello(name: string, token: string): Uint8Array {
+/** An empty accountId asks the server to register a new account. */
+export function encodeHello(name: string, accountId: string, secret: string): Uint8Array {
   const w = new Writer();
   w.u8(MSG_HELLO);
   w.u8(VERSION);
   w.str(name);
-  w.str(token);
+  w.str(accountId);
+  w.str(secret);
   return w.bytes();
+}
+
+export interface Account {
+  accountId: string;
+  /** Only set right after registration; store it, it is never sent again. */
+  secret: string;
+  rating: number;
+  rd: number;
+  games: number;
+}
+
+export function decodeAccount(b: Uint8Array): Account {
+  const r = new Reader(b);
+  expect(r, MSG_ACCOUNT);
+  return { accountId: r.str(32), secret: r.str(64), rating: r.zz(), rd: r.u16(), games: r.uv() };
 }
 
 export function decodeWelcome(b: Uint8Array): Welcome {
@@ -324,4 +349,31 @@ export function decodeSnapshot(b: Uint8Array, lookup: (tick: number) => Snapshot
   }
   snap.entities = [...ents.values()].sort((a, b) => a.id - b.id);
   return { baseTick, lastInputSeq, snap, events };
+}
+
+export interface Reject {
+  code: number;
+  retryAfter: number;
+}
+
+export function decodeReject(b: Uint8Array): Reject {
+  const r = new Reader(b);
+  expect(r, MSG_REJECT);
+  return { code: r.u8(), retryAfter: r.u32() };
+}
+
+/** Fixed user-facing text per reject code; the server never sends text. */
+export function rejectMessage(r: Reject): string {
+  switch (r.code) {
+    case REJECT_VERSION:
+      return "This client is out of date. Reload the page.";
+    case REJECT_AUTH:
+      return "Your saved account was not accepted. A new one will be created next time.";
+    case REJECT_RATE_LIMITED:
+      return `Too many new accounts from this network. Try again in ${Math.ceil(r.retryAfter / 60)} min.`;
+    case REJECT_FULL:
+      return "The server is full. Try again later.";
+    default:
+      return "Something went wrong on the server. Try again.";
+  }
 }
