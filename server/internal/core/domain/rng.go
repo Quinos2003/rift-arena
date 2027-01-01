@@ -17,5 +17,13 @@ func (r *RNG) Uint32() uint32 {
 	return (xorshifted >> rot) | (xorshifted << ((-rot) & 31))
 }
 
-// Intn returns a value in [0, n).
-func (r *RNG) Intn(n int) int { return int(r.Uint32() % uint32(n)) }
+// Intn returns a value in [0, n), or 0 when n <= 0 (so a caller's empty
+// range does not panic the sim). It still advances the generator, keeping
+// the sequence independent of the bound.
+func (r *RNG) Intn(n int) int {
+	v := r.Uint32()
+	if n <= 0 {
+		return 0
+	}
+	return int(v % uint32(n))
+}
