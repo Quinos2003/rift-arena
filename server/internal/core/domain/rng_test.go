@@ -1,6 +1,9 @@
 package domain
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // Values computed independently with a Python port of the same PCG step,
 // so a change to the constants or the output permutation is caught even if
@@ -24,5 +27,23 @@ func TestIntnRange(t *testing.T) {
 	}
 	if r.Intn(0) != 0 || r.Intn(-3) != 0 {
 		t.Fatal("Intn of a non-positive bound should return 0, not panic")
+	}
+	if v := r.Intn(1 << 32); v < 0 || v >= math.MaxUint32 {
+		t.Fatalf("Intn(1<<32) = %d", v)
+	}
+	if v := r.Intn(1 << 40); v < 0 || v >= math.MaxUint32 {
+		t.Fatalf("Intn(1<<40) = %d", v)
+	}
+}
+
+// Every Intn call consumes exactly one value, whatever the bound; the TS
+// mirror depends on this.
+func TestIntnAlwaysAdvancesOnce(t *testing.T) {
+	for _, n := range []int{0, -3, 1, 16, 1 << 32, 1 << 40} {
+		r := NewRNG(42)
+		r.Intn(n)
+		if got := r.Uint32(); got != 242089394 {
+			t.Errorf("after Intn(%d) the next value is %d, want the second golden value", n, got)
+		}
 	}
 }

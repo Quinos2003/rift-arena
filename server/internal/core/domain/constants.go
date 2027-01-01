@@ -24,6 +24,10 @@ const (
 	MaxRewindTick = 30 // 500 ms
 )
 
+// HistoryTicks must exceed MaxRewindTick + 1; this fails to compile
+// (constant underflow) if it does not.
+const _ = uint(HistoryTicks - MaxRewindTick - 2)
+
 // Input button bits.
 const (
 	BtnUp    uint8 = 1 << 0
